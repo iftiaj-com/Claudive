@@ -1,0 +1,529 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Threading;
+using Claudive.Core;
+using Claudive.Core.Agent;
+using Claudive.Core.Brain;
+using Claudive.Core.Input;
+using Claudive.Core.Safety;
+using Claudive.Core.Screen;
+using Claudive.Core.Tools;
+using Claudive.Core.Voice;
+
+namespace Claudive.App;
+
+/// <summary>
+/// Puts the pieces together: the bar, the overlays, the voice input, the safety hooks and the
+/// orchestrator. It is also the "UI" the tools talk to (captions, marks, confirm prompts).
+/// </summary>
+public sealed class AppHost : IAgentUi, IAsyncDisposable
+{
+    public AppSettings Settings { get; }
+    public CommandBar Bar { get; }
+    /// <summary>The small floating form of the bar.</summary>
+    public OrbWindow Orb { get; }
+    /// <summary>The "may I?" question, in a window of its own that stays on top until answered.</summary>
+    public ConfirmWindow Confirm { get; }
+    public ToastWindow Toast { get; }
+    public Orchestrator Orchestrator { get; }
+    public VoiceController Voice { get; }
+
+    /// <summary>Set by the self-test to answer confirm prompts without a person.</summary>
+    public Func<string, bool>? AutoConfirm { get; set; }
+
+    private readonly Dispatcher _ui;
+    private readonly List<OverlayWindow> _overlays = [];
+    private readonly Speaker _speaker = new();
+    private readonly InputHooks? _hooks;
+    private readonly TrayIcon? _tray;
+    private readonly DispatcherTimer _foregroundTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private bool _wasBusy;
+    private bool _dictationShown;
+
+    public AppHost(AppSettings settings, bool withTray = true, bool withHooks = true)
+    {
+        Settings = settings;
+        _ui = Dispatcher.CurrentDispatcher;
+        Bar = new CommandBar(settings) { Icon = AppIcon.ImageSource };
+        Orb = new OrbWindow(settings);
+        Confirm = new ConfirmWindow(settings);
+        Toast = new ToastWindow(settings);
+        Confirm.Answered += OnQuestionAnswered;
+        Orchestrator = new Orchestrator(settings, this);
+        Voice = new VoiceController(settings)
+        {
+            IsBusy = () => Orchestrator.IsBusy,
+            IsConfirmPending = () => Confirm.Pending,
+            IsPaused = () => Orchestrator.State == AgentState.Paused,
+            IsMuted = () => _speaker.IsSpeaking,
+        };
+
+        WireOrchestrator();
+        WireBar();
+        WireVoice();
+        WireOrb();
+
+        if (withHooks)
+        {
+            _hooks = new InputHooks();
+            _hooks.UserActivity += () => Orchestrator.UserTookOver();
+            _hooks.DoubleEscape += () => { if (Orchestrator.IsBusy || Orchestrator.IsWatching || Orchestrator.State == AgentState.Paused) Stop(); };
+            _hooks.PushToTalk += down => Voice.SetPushToTalk(down);
+            _hooks.Install();
+        }
+
+        if (withTray)
+        {
+            _tray = new TrayIcon(settings);
+            _tray.ShowRequested += () => Expand(focus: true);
+            _tray.SettingsRequested += OpenSettings;
+            _tray.QuitRequested += () => Application.Current.Shutdown();
+            _tray.VoiceModeChosen += mode => _ = ApplyVoiceModeAsync(mode);
+            _tray.PinToggled += () => { Bar.SetPinned(!Settings.AlwaysOnTop); TrySave(); };
+        }
+
+        _foregroundTimer.Tick += (_, _) =>
+        {
+            Orchestrator.Windows.NoteForeground();
+            if (_dictationShown && !Voice.Router.Dictating) ShowDictation(false); // ended after a quiet spell
+        };
+        _foregroundTimer.Start();
+    }
+
+    public async Task StartAsync()
+    {
+        RefreshUsage();
+        Bar.SetNote("Starting…");
+        await Orchestrator.StartAsync();
+        OnUi(() =>
+        {
+            Bar.ShowSetup(Orchestrator.SetupProblem);
+            Bar.SetState(Orchestrator.State);
+            Orb.SetState(Orchestrator.State);
+            if (Orchestrator.SetupProblem != null && Settings.Compact) ShowBarForNow(); // the notice needs the bar
+        });
+        await ApplyVoiceModeAsync(Settings.VoiceMode, save: false);
+    }
+
+    private void OnUi(Action action)
+    {
+        if (_ui.CheckAccess()) action();
+        else _ui.BeginInvoke(action);
+    }
+
+    // ------------------------------------------------------------ wiring
+
+    private void WireOrchestrator()
+    {
+        Orchestrator.StateChanged += state => OnUi(() =>
+        {
+            Bar.SetState(state);
+            Orb.SetState(state);
+            bool busy = state is AgentState.Thinking or AgentState.Acting or AgentState.Confirming;
+            ApplyActing(busy);
+            if (busy && !Settings.Compact && !Bar.IsVisible) Bar.Show();
+            if (_wasBusy && !busy && Settings.VoiceMode == "wake") Voice.Router.OpenFollowUp(); // a reply invites a follow-up
+            _wasBusy = busy;
+        });
+        Orchestrator.Transcript += item => OnUi(() =>
+        {
+            if (item.Role == "user") Bar.BeginReply();
+            if (item.Role == "action") { Bar.SetActivity(item.Text); Orb.SetActivity(item.Text); }
+            if (item.Role == "claude" && Settings.Compact) Orb.SetLabel(item.Text);
+            Bar.AddLog(item);
+        });
+        Orchestrator.ReplyDelta += delta => OnUi(() => Bar.AppendReply(delta));
+        Orchestrator.UsageChanged += () => OnUi(RefreshUsage);
+        Orchestrator.SetupChanged += () => OnUi(() => Bar.ShowSetup(Orchestrator.SetupProblem));
+        Orchestrator.InputActive += active => { if (_hooks != null) _hooks.WatchUser = active && Settings.PauseOnUserInput; };
+    }
+
+    private void RefreshUsage()
+    {
+        var today = Orchestrator.Usage.Today;
+        string text = $"{UsageMeter.Format(today.Billable)} tokens today";
+        if (Settings.DailyTokenBudget > 0) text += $" of {UsageMeter.Format(Settings.DailyTokenBudget)}";
+        Bar.SetUsage(text);
+    }
+
+    private void WireBar()
+    {
+        Bar.Submitted += text =>
+        {
+            // A typed reply while a question waits is read as an answer, like a spoken one.
+            if (Confirm.Pending)
+            {
+                switch (Claudive.Core.Voice.ConfirmIntent.Classify(text))
+                {
+                    case Claudive.Core.Voice.Intent.Yes: AnswerQuestion(true, "typed"); return;
+                    case Claudive.Core.Voice.Intent.No: AnswerQuestion(false, "typed"); return;
+                    case Claudive.Core.Voice.Intent.Unclear: Confirm.ShowHeard(text); return;
+                }
+            }
+            // "Close the message" and Claudive's other own commands, typed like spoken.
+            if (Claudive.Core.Voice.VoiceRouter.AppCommandFor(text) is "toast:close") { RunAppCommand("toast:close"); return; }
+
+            // "Stop", "that's enough", "keep going": typed while Claude works, they act at once like spoken ones.
+            bool paused = Orchestrator.State == AgentState.Paused;
+            if (Orchestrator.IsBusy || paused)
+            {
+                switch (Claudive.Core.Voice.ControlIntent.Classify(text, paused))
+                {
+                    case Claudive.Core.Voice.Control.Stop: Stop(); return;
+                    case Claudive.Core.Voice.Control.Resume: _ = Orchestrator.ResumeAsync(); return;
+                }
+            }
+            _ = Orchestrator.SubmitAsync(text);
+        };
+        Bar.StopRequested += Stop;
+        Bar.ResumeRequested += () => _ = Orchestrator.ResumeAsync();
+        Bar.WorkModeChosen += mode => { Settings.WorkMode = mode; TrySave(); Bar.RefreshLabels(); };
+        Bar.VoiceModeChosen += mode => _ = ApplyVoiceModeAsync(mode);
+        Bar.ModelChosen += model => { Settings.Model = model; TrySave(); Bar.SetNote($"Model set to {AppSettings.ModelLabel(model)}. It applies from the next request."); };
+        Bar.EffortChosen += effort => { Settings.Effort = effort; TrySave(); Bar.SetNote($"Effort set to {effort}. It applies from the next request."); };
+        Bar.CollapseRequested += Collapse;
+        Bar.SettingsRequested += OpenSettings;
+        Bar.NewSessionRequested += () => { Orchestrator.NewSession(); Bar.BeginReply(); Bar.SetNote("New session started."); };
+        Bar.QuitRequested += () => Application.Current.Shutdown();
+        Bar.CheckSetupRequested += () => _ = Orchestrator.CheckSetupAsync();
+        Bar.LoginRequested += OpenLoginTerminal;
+        Bar.HotkeyPressed += () =>
+        {
+            if (Orchestrator.IsBusy || Orchestrator.IsWatching) Stop();
+            else Expand(focus: true);
+        };
+    }
+
+    private void WireVoice()
+    {
+        Voice.Heard += text => OnUi(() =>
+        {
+            Bar.SetHeard(text);
+            Orb.SetLabel("“" + text + "”");
+            if (Confirm.Pending)
+            {
+                // Text only, never audio. If it was an answer the window closes a moment later; if not, the user sees why.
+                Orchestrator.Log.Write($"confirm: heard \"{(text.Length > 60 ? text[..57] + "..." : text)}\"");
+                Dispatcher.CurrentDispatcher.BeginInvoke(() => { if (Confirm.Pending) Confirm.ShowHeard(text); }, System.Windows.Threading.DispatcherPriority.Background);
+            }
+        });
+        Voice.Partial += text => OnUi(() => { Bar.SetLive(text); if (text.Length > 0) Orb.SetLabel(text, sticky: true); });
+        Voice.Command += text => _ = Orchestrator.SubmitAsync(text);
+        // Read the screen while the words are turned into text, so a spoken request does not wait for it.
+        // Not while dictating or answering a question: those never need a look.
+        Voice.SpeechEnded += () => { if (!Voice.Router.Dictating && !Confirm.Pending) Orchestrator.PrepareLook(); };
+        Voice.StopRequested += Stop;
+        Voice.ResumeRequested += () => _ = Orchestrator.ResumeAsync();
+        Voice.ConfirmAnswered += allow => OnUi(() => AnswerQuestion(allow, "said"));
+        Voice.Woke += () => OnUi(() => Bar.SetNote("Listening. Say what you need."));
+        Voice.AppCommand += key => OnUi(() => RunAppCommand(key));
+        Voice.DictationChanged += on => OnUi(() =>
+        {
+            if (on && Orchestrator.IsBusy)
+            {
+                Voice.Router.EndDictation();
+                Note("Claude is working. Dictation can start when it is done.");
+                return;
+            }
+            if (on) Orchestrator.Tools.ResetDictation();
+            ShowDictation(on);
+        });
+        Voice.Dictate += text =>
+        {
+            if (Orchestrator.IsBusy) { OnUi(() => Note("Claude is working, so nothing was typed.")); return; }
+            string? problem = Orchestrator.Tools.TypeDictation(text);
+            if (problem != null) OnUi(() => Note("Not typed: " + problem));
+        };
+        Voice.DictateKey += what =>
+        {
+            if (Orchestrator.IsBusy) return;
+            string? problem = Orchestrator.Tools.DictationKey(what);
+            if (problem != null) OnUi(() => Note(problem));
+        };
+        Voice.Level += level => OnUi(() => { Bar.SetLevel(level); Orb.SetLevel(level); });
+        Voice.Capturing += on => OnUi(() => { Bar.SetCapturing(on); Orb.SetCapturing(on); });
+        Voice.Status += note => OnUi(() => Bar.SetNote(note));
+    }
+
+    /// <summary>Answers the waiting question and says back, in plain words, what happens next.</summary>
+    private void AnswerQuestion(bool allow, string how)
+    {
+        if (!Confirm.Pending) return;
+        Orchestrator.Log.Write($"confirm: answered by what the user {how}");
+        Confirm.Answer(allow);
+    }
+
+    /// <summary>Says back, in plain words, what happens after a question is answered.</summary>
+    private void OnQuestionAnswered(bool allow, bool timedOut)
+    {
+        string reply = timedOut ? "No answer came, so I didn't do it." : allow ? "Okay, going ahead." : "Okay, I won't do that.";
+        Note(reply);
+        if (Settings.SpeakReplies) _speaker.Speak(reply);
+    }
+
+    /// <summary>A short note in the bar, and under the orb when the orb is showing.</summary>
+    private void Note(string text)
+    {
+        Bar.SetNote(text);
+        if (Orb.IsVisible) Orb.SetLabel(text);
+    }
+
+    private void ShowDictation(bool on)
+    {
+        _dictationShown = on;
+        if (on)
+        {
+            Bar.SetNote("Dictating into the app in front. Say “send” to press Enter, “delete that”, “new line”, or “stop dictating”.");
+            Orb.SetLabel("Dictating…", sticky: true);
+        }
+        else
+        {
+            Bar.SetNote("Dictation ended.");
+            Orb.SetLabel("Dictation ended.");
+        }
+    }
+
+    /// <summary>Spoken commands for Claudive itself. They run here, at once, and use none of the plan.</summary>
+    private void RunAppCommand(string key)
+    {
+        string[] parts = key.Split(':', 2);
+        string arg = parts.Length > 1 ? parts[1] : "";
+        switch (parts[0])
+        {
+            case "shrink":
+                Collapse();
+                Orb.SetLabel("Shrunk. Say “expand” to open the bar.");
+                break;
+            case "expand":
+                Expand(focus: false);
+                Bar.SetNote("Opened by voice.");
+                break;
+            case "model":
+                Settings.Model = arg;
+                TrySave();
+                Note($"Model set to {AppSettings.ModelLabel(arg)}. It applies from the next request.");
+                break;
+            case "effort":
+                Settings.Effort = arg;
+                TrySave();
+                Note($"Effort set to {arg}. It applies from the next request.");
+                break;
+            case "newsession":
+                Orchestrator.NewSession();
+                Bar.BeginReply();
+                Note("New session started.");
+                break;
+            case "pin":
+            case "unpin":
+                Bar.SetPinned(parts[0] == "pin");
+                TrySave();
+                Note(parts[0] == "pin" ? "Always on top is on." : "Always on top is off.");
+                break;
+            case "voice":
+                _ = ApplyVoiceModeAsync(arg);
+                Note(arg switch
+                {
+                    "off" => "Voice is off. Turn it on again from the mic button.",
+                    "push" => $"Push to talk: hold {Settings.PushToTalkKey} while you speak.",
+                    "wake" => "Wake word: start with “Hey Claude”.",
+                    _ => "Open mic: every sentence is sent.",
+                });
+                break;
+            case "settings":
+                OpenSettings();
+                break;
+            case "toast":
+                bool was = Toast.Shown != null;
+                Toast.Dismiss();
+                if (!was) Note("There's no message on screen to close.");
+                break;
+            case "mode":
+                Settings.WorkMode = arg;
+                TrySave();
+                Bar.RefreshLabels();
+                Note($"Mode set to {arg}.");
+                break;
+        }
+    }
+
+    private void WireOrb()
+    {
+        Orb.ExpandRequested += () => Expand(focus: true);
+        Orb.StopRequested += Stop;
+        Orb.SettingsRequested += OpenSettings;
+        Orb.QuitRequested += () => Application.Current.Shutdown();
+        Orb.VoiceModeChosen += mode => _ = ApplyVoiceModeAsync(mode);
+    }
+
+    /// <summary>Shows the orb or the bar at start, as the user left it.</summary>
+    public void ShowFirst()
+    {
+        if (Settings.Compact) { Orb.Place(null, null); Orb.Show(); }
+        else Bar.Show();
+    }
+
+    /// <summary>Shrinks the bar to the floating orb.</summary>
+    public void Collapse()
+    {
+        if (Confirm.Pending) return; // a question is waiting
+        Settings.Compact = true;
+        TrySave();
+        // The orb appears where the bar's left end was, unless it was moved somewhere before.
+        Orb.Place(Bar.Left, Bar.Top);
+        Bar.Hide();
+        Orb.Show();
+    }
+
+    /// <summary>Opens the full bar in place of the orb.</summary>
+    public void Expand(bool focus)
+    {
+        Settings.Compact = false;
+        TrySave();
+        Orb.Hide();
+        if (focus) Bar.FocusInput();
+        else Bar.Show();
+    }
+
+    /// <summary>Cursor halo while Claude works, and the line around the screen when that setting is on.</summary>
+    internal void ApplyActing(bool busy)
+    {
+        foreach (var o in Overlays()) o.SetActing(busy, Settings.ShowScreenEdge);
+    }
+
+    internal bool ScreenEdgeShown => _overlays.Any(o => o.Glow.Visibility == Visibility.Visible);
+
+    private void ShowBarForNow()
+    {
+        Orb.Hide();
+        Bar.Show();
+    }
+
+    private void Stop()
+    {
+        _speaker.Silence();
+        _ = Orchestrator.StopAsync();
+    }
+
+    private void TrySave()
+    {
+        try { Settings.Save(); } catch { }
+    }
+
+    public async Task ApplyVoiceModeAsync(string mode, bool save = true)
+    {
+        // Loading a speech model can take a few seconds, so it runs off the UI thread.
+        bool ok = await Task.Run(() => Voice.SetMode(mode));
+        Settings.VoiceMode = ok ? Voice.Mode : "off";
+        if (save) TrySave();
+        int vk = 0;
+        if (Settings.VoiceMode == "push")
+        {
+            try { vk = KeyParser.ParseKey(Settings.PushToTalkKey); } catch (FormatException) { }
+        }
+        if (_hooks != null) _hooks.PushToTalkVk = vk;
+        OnUi(() =>
+        {
+            Bar.RefreshLabels();
+            if (Settings.VoiceMode == "off") Bar.SetLevel(0);
+        });
+    }
+
+    private void OpenSettings()
+    {
+        bool wasCompact = Settings.Compact;
+        var window = new SettingsWindow(Settings, Voice.EngineName) { Topmost = Bar.Topmost || Orb.IsVisible };
+        if (window.ShowDialog() != true) return;
+        Bar.ApplyCaptureSetting();
+        Orb.ApplyCaptureSetting();
+        Orb.ApplyAvatar();
+        Confirm.ApplyCaptureSetting();
+        Toast.ApplyCaptureSetting();
+        if (Settings.Compact != wasCompact) { if (Settings.Compact) Collapse(); else Expand(focus: false); }
+        ApplyActing(Orchestrator.State is AgentState.Thinking or AgentState.Acting or AgentState.Confirming);
+        if (!Bar.RegisterHotkey()) Bar.SetNote($"The hotkey {Settings.Hotkey} is taken by another app.");
+        Bar.RefreshLabels();
+        RefreshUsage();
+        _ = ApplyVoiceModeAsync(Settings.VoiceMode);
+    }
+
+    /// <summary>Opens a terminal where the user signs in. Claudive never handles the sign-in itself.</summary>
+    private void OpenLoginTerminal()
+    {
+        string? claude = Orchestrator.ClaudePath ?? ClaudeCli.Locate(Settings);
+        if (claude == null) { Bar.SetNote("The claude program was not found."); return; }
+        try
+        {
+            Process.Start(new ProcessStartInfo("cmd.exe", $"/k \"\"{claude}\" auth login\"") { UseShellExecute = true });
+            Bar.SetNote("Finish the sign-in in the terminal, then press Check again.");
+        }
+        catch (Exception ex)
+        {
+            Bar.SetNote("The terminal could not be opened: " + ex.Message);
+        }
+    }
+
+    // ------------------------------------------------------------ overlays
+
+    private List<OverlayWindow> Overlays()
+    {
+        var monitors = ScreenCapture.MonitorBounds();
+        if (_overlays.Count != monitors.Count || !_overlays.Select(o => o.ScreenBounds).SequenceEqual(monitors))
+        {
+            foreach (var o in _overlays) o.Close();
+            _overlays.Clear();
+            foreach (var m in monitors) _overlays.Add(new OverlayWindow(m, Settings.HideFromCapture));
+        }
+        return _overlays;
+    }
+
+    private OverlayWindow OverlayAt(int x, int y)
+    {
+        var all = Overlays();
+        return all.FirstOrDefault(o => o.ScreenBounds.Contains(x, y)) ?? all[0];
+    }
+
+    // ------------------------------------------------------------ IAgentUi
+
+    public void ShowClick(int x, int y) => OnUi(() => OverlayAt(x, y).Ripple(x, y));
+
+    public void ShowAnnotations(IReadOnlyList<Annotation> shapes, double seconds, bool clearFirst) => OnUi(() =>
+    {
+        if (clearFirst) foreach (var o in Overlays()) o.ClearMarks();
+        foreach (var a in shapes)
+            OverlayAt(a.Bounds.Left + a.Bounds.Width / 2, a.Bounds.Top + a.Bounds.Height / 2).AddMark(a, seconds);
+    });
+
+    public void ShowCaption(string text, bool speak)
+    {
+        OnUi(() =>
+        {
+            Native.GetCursorPos(out var p);
+            foreach (var o in Overlays()) o.HideCaption();
+            Toast.Show(text, OverlayAt(p.X, p.Y).ScreenBounds);
+            Bar.SetReply(text);
+        });
+        if (speak && Settings.SpeakReplies) _speaker.Speak(text);
+    }
+
+    public async Task<bool> ConfirmAsync(string question, CancellationToken ct)
+    {
+        if (AutoConfirm != null) return AutoConfirm(question);
+        var pending = await _ui.InvokeAsync(() => Confirm.Ask(question, Settings.ConfirmTimeoutSeconds, ct));
+        return await pending;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _foregroundTimer.Stop();
+        _hooks?.Dispose();
+        _tray?.Dispose();
+        Voice.Dispose();
+        _speaker.Dispose();
+        foreach (var o in _overlays) o.Close();
+        Orb.Close();
+        Confirm.Answer(false);
+        Confirm.Close();
+        Toast.Close();
+        await Orchestrator.DisposeAsync();
+    }
+}

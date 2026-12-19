@@ -1,0 +1,22 @@
+<Window x:Class="Claudive.App.OverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Claudive overlay"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" ShowInTaskbar="False" ShowActivated="False" Topmost="True"
+        Focusable="False" IsHitTestVisible="False"
+        FontFamily="Segoe UI Variable Text, Segoe UI">
+    <Grid>
+        <!-- A thin frame that tells the user Claude has the controls. -->
+        <Border x:Name="Glow" BorderThickness="3" BorderBrush="#D97757" Visibility="Collapsed"/>
+
+        <Canvas x:Name="Marks">
+            <Ellipse x:Name="Halo" Width="46" Height="46" Stroke="#D97757" StrokeThickness="3" Fill="#30D97757" Visibility="Collapsed"/>
+        </Canvas>
+
+        <Border x:Name="CaptionBox" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Center"
+                Margin="60,0,60,96" Padding="18,11" CornerRadius="14" Background="#F01F1E1D" BorderBrush="#D97757" BorderThickness="1" MaxWidth="900">
+            <TextBlock x:Name="CaptionText" Foreground="#F5F4EF" FontSize="19" TextWrapping="Wrap" TextAlignment="Center"/>
+        </Border>
+    </Grid>
+</Window>

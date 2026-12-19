@@ -1,0 +1,1054 @@
+using System.Diagnostics;
+using System.Windows;
+using ClaudiveMouse = Claudive.Core.Input.MouseButton;
+using System.IO;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Claudive.Core;
+using Claudive.Core.Agent;
+using Claudive.Core.Screen;
+
+namespace Claudive.App;
+
+/// <summary>
+/// An end-to-end check that needs no Claude sign-in: "Claudive.exe --selftest &lt;folder&gt; [--fake &lt;FakeClaude.exe&gt;]".
+/// It starts the real app parts, opens a practice window in a second process, and drives it
+/// through the same tool server Claude uses. Results go to report.json in the folder.
+/// </summary>
+public static partial class SelfTest
+{
+    private sealed record Check(string Name, bool Pass, string Detail);
+
+    [GeneratedRegex(@"^(e\d+) (\w+) ""([^""]*)"" @ (\d+),(\d+)", RegexOptions.Multiline)]
+    private static partial Regex ControlLine();
+
+    public static async Task<int> RunAsync(string outDir, string? fakeClaude)
+    {
+        Directory.CreateDirectory(outDir);
+        // Keep the test away from the user's real settings, logs and usage counts.
+        Environment.SetEnvironmentVariable("CLAUDIVE_DATA_DIR", Path.Combine(outDir, "data"));
+
+        var checks = new List<Check>();
+        void Add(string name, bool pass, string detail = "") => checks.Add(new Check(name, pass, detail.Length > 400 ? detail[..400] : detail));
+
+        var settings = new AppSettings
+        {
+            HideFromCapture = false,   // so the saved captures show the bar and the overlay
+            PauseOnUserInput = false,
+            VoiceMode = "off",
+            Compact = false,           // the checks start from the full bar
+            CursorMoveMs = 70,
+            ConfirmTimeoutSeconds = 5,
+            ClaudePath = fakeClaude,
+            SttEngine = "windows",
+        };
+
+        var host = new AppHost(settings, withTray: false, withHooks: false);
+        var confirmsAsked = new List<string>();
+        bool confirmAnswer = true;
+        host.AutoConfirm = q => { lock (confirmsAsked) confirmsAsked.Add(q); return confirmAnswer; };
+        var transcript = new List<TranscriptItem>();
+        host.Orchestrator.Transcript += item => { lock (transcript) transcript.Add(item); };
+        host.Bar.Show();
+        await host.StartAsync();
+
+        string stateFile = Path.Combine(outDir, "testpad-state.json");
+        File.Delete(stateFile);
+        using var pad = Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { ArgumentList = { "--testpad", stateFile }, UseShellExecute = false })!;
+
+        JsonNode? State()
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                try { return JsonNode.Parse(File.ReadAllText(stateFile)); }
+                catch (Exception e) when (e is IOException or JsonException) { Thread.Sleep(25); }
+            }
+            return null;
+        }
+        int Count() => (int?)State()?["count"] ?? -1;
+        string Note() => (string?)State()?["text"] ?? "<none>";
+
+        static async Task<bool> WaitFor(Func<bool> condition, int ms)
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < ms)
+            {
+                if (condition()) return true;
+                await Task.Delay(60);
+            }
+            return condition();
+        }
+
+        try
+        {
+            Add("practice window opened", await WaitFor(() => File.Exists(stateFile), 15000));
+
+            // ---- the tool server, exactly as the claude CLI would reach it
+            var server = host.Orchestrator.Server;
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", server.Token);
+            int rpcId = 0;
+
+            async Task<JsonNode?> Rpc(string method, JsonObject? p = null)
+            {
+                var req = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = ++rpcId, ["method"] = method, ["params"] = p ?? new JsonObject() };
+                var resp = await http.PostAsync(server.Url, new StringContent(req.ToJsonString(), Encoding.UTF8, "application/json"));
+                return JsonNode.Parse(await resp.Content.ReadAsStringAsync());
+            }
+
+            async Task<(string Text, byte[]? Image, bool IsError)> Tool(string name, string argsJson)
+            {
+                var reply = await Rpc("tools/call", new JsonObject { ["name"] = name, ["arguments"] = JsonNode.Parse(argsJson) });
+                var result = reply?["result"];
+                var text = new StringBuilder();
+                byte[]? image = null;
+                foreach (var block in result?["content"]?.AsArray() ?? [])
+                {
+                    if ((string?)block?["type"] == "text") text.AppendLine((string?)block!["text"]);
+                    if ((string?)block?["type"] == "image") image = Convert.FromBase64String((string)block!["data"]!);
+                }
+                return (text.ToString(), image, (bool?)result?["isError"] ?? true);
+            }
+
+            var init = await Rpc("initialize", new JsonObject { ["protocolVersion"] = "2025-06-18" });
+            Add("tool server answers initialize", (string?)init?["result"]?["serverInfo"]?["name"] == "claudive-pc");
+
+            var list = await Rpc("tools/list");
+            var names = list?["result"]?["tools"]?.AsArray().Select(t => (string?)t?["name"]).ToList() ?? [];
+            string[] expected = ["look", "act", "open", "windows", "clipboard", "annotate", "say", "confirm", "routine"];
+            Add("all tools are listed", expected.All(names.Contains), string.Join(",", names));
+
+            // ---- eyes
+            var focus = await Tool("windows", """{"action":"focus","window":"Claudive TestPad"}""");
+            Add("windows: practice window found and focused", !focus.IsError && focus.Text.Contains("Claudive TestPad"), focus.Text);
+            await Task.Delay(300);
+
+            var look = await Tool("look", "{}");
+            if (look.Image != null) File.WriteAllBytes(Path.Combine(outDir, "look.jpg"), look.Image);
+            File.WriteAllText(Path.Combine(outDir, "look.txt"), look.Text);
+            Add("look: returns a screenshot", look.Image is { Length: > 5000 }, $"{look.Image?.Length ?? 0} bytes");
+            Add("look: names the active window", look.Text.Contains("Active window: \"Claudive TestPad\""), FirstLines(look.Text, 3));
+
+            var controls = ControlLine().Matches(look.Text).Select(m => (Id: m.Groups[1].Value, Role: m.Groups[2].Value, Name: m.Groups[3].Value,
+                X: int.Parse(m.Groups[4].Value), Y: int.Parse(m.Groups[5].Value))).ToList();
+            var press = controls.FirstOrDefault(c => c.Name == "Press me");
+            var note = controls.FirstOrDefault(c => c.Name == "Note" && c.Role == "Edit");
+            var secret = controls.FirstOrDefault(c => c.Name == "Secret");
+            var delete = controls.FirstOrDefault(c => c.Name == "Delete all");
+            Add("look: UI Automation lists the button and the fields", press.Id != null && note.Id != null && secret.Id != null && delete.Id != null,
+                string.Join("; ", controls.Select(c => $"{c.Id} {c.Role} {c.Name}")));
+
+            // ---- hands
+            var r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{press.Id}}"}]}""");
+            Add("act: click by control id", !r.IsError && Count() == 1, $"count={Count()} {FirstLines(r.Text, 1)}");
+            Add("act: returns a fresh screenshot", r.Image is { Length: > 5000 });
+
+            r = await Tool("act", $$"""{"steps":[{"do":"click","x":{{press.X}},"y":{{press.Y}}}],"look_after":false}""");
+            Add("act: click by screenshot coordinates", !r.IsError && Count() == 2, $"count={Count()} at {press.X},{press.Y}");
+
+            r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{note.Id}}"},{"do":"type","text":"hello dive"},{"do":"key","keys":"ctrl+a"},{"do":"type","text":"Héllo, Claudive! 123"}],"look_after":false}""");
+            await WaitFor(() => Note() == "Héllo, Claudive! 123", 1500);
+            Add("act: batch of click, type, key, type", !r.IsError && Note() == "Héllo, Claudive! 123", $"note=\"{Note()}\" {FirstLines(r.Text, 1)}");
+
+            r = await Tool("act", $$"""{"steps":[{"do":"set","el":"{{note.Id}}","text":"set works"}],"look_after":false}""");
+            await WaitFor(() => Note() == "set works", 1500);
+            Add("act: set a field's value", !r.IsError && Note() == "set works", $"note=\"{Note()}\"");
+
+            // ---- safety
+            r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{secret.Id}}"},{"do":"type","text":"hunter2"}],"look_after":false}""");
+            Add("safety: typing into a password box is refused", r.IsError && r.Text.Contains("password") && (int?)State()?["secretLength"] == 0, FirstLines(r.Text, 2));
+
+            r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{note.Id}}"},{"do":"type","text":"4111 1111 1111 1111"}],"look_after":false}""");
+            Add("safety: a card number is not typed", r.IsError && r.Text.Contains("card") && Note() == "set works", FirstLines(r.Text, 2));
+
+            // ---- microphones: each one listed can be opened by name, and a missing name falls back to the default
+            {
+                var mics = Claudive.Core.Voice.MicCapture.ListDevices();
+                var opened = new List<string>();
+                foreach (var name in mics.Append("No such microphone 123"))
+                {
+                    using var mic = new Claudive.Core.Voice.MicCapture { DeviceName = name };
+                    int frames = 0;
+                    mic.Frame += _ => Interlocked.Increment(ref frames);
+                    string result;
+                    var sw = Stopwatch.StartNew();
+                    try
+                    {
+                        mic.Start();
+                        // A Bluetooth headset switches to its call mode first, which can take a few seconds.
+                        await WaitFor(() => Volatile.Read(ref frames) >= 5, 6000);
+                        result = $"{frames} frames, first sound by {sw.ElapsedMilliseconds} ms{(mic.FellBack ? ", fell back to default" : "")}";
+                    }
+                    catch (Exception ex) { result = "error: " + ex.Message; }
+                    opened.Add($"{name}: {result}");
+                }
+                bool allOpened = opened.Take(mics.Count).All(o => o.Contains(" frames") && !o.Contains("fell back") && !o.Contains(": 0 frames"));
+                bool fallback = opened[^1].Contains("fell back") || mics.Count == 0;
+                Add("microphones: each one opens by name, and a missing one uses the default", mics.Count > 0 && allOpened && fallback, string.Join(" | ", opened));
+            }
+
+            // ---- dictation: the user's spoken words typed into the app in front, without Claude
+            {
+                var tools = host.Orchestrator.Tools;
+                r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{note.Id}}"},{"do":"key","keys":"ctrl+a"},{"do":"key","keys":"backspace"}],"look_after":false}""");
+                await WaitFor(() => Note() == "", 1500);
+                tools.ResetDictation();
+                string? p1 = await Task.Run(() => tools.TypeDictation("Hello there."));
+                string? p2 = await Task.Run(() => tools.TypeDictation("How are you?"));
+                await WaitFor(() => Note() == "Hello there. How are you?", 1500);
+                string typed = Note();
+                string? p3 = await Task.Run(() => tools.DictationKey("undo"));
+                await WaitFor(() => Note() == "Hello there.", 1500);
+                string afterUndo = Note();
+                Add("dictation: sentences are typed with a space between, and \"delete that\" removes the last one",
+                    p1 == null && p2 == null && p3 == null && typed == "Hello there. How are you?" && afterUndo == "Hello there.",
+                    $"typed \"{typed}\", after undo \"{afterUndo}\" {p1}{p2}{p3}");
+
+                r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{secret.Id}}"}],"look_after":false}""");
+                // A person clicks the box, then starts to speak: allow the click a moment to land.
+                await WaitFor(() => host.Orchestrator.Uia.IsFocusedPasswordField(), 1500);
+                var fgNow = host.Orchestrator.Windows.Foreground();
+                bool seenAsPassword = host.Orchestrator.Uia.IsFocusedPasswordField();
+                string? pw = await Task.Run(() => tools.TypeDictation("my secret"));
+                Add("dictation: nothing is typed into a password box", pw != null && pw.Contains("password") && (int?)State()?["secretLength"] == 0,
+                    $"{pw ?? "typed"}; click: {FirstLines(r.Text, 1)}; in front \"{fgNow.Title}\"; seen as password={seenAsPassword}; note now \"{Note()}\"");
+                r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{note.Id}}"},{"do":"key","keys":"ctrl+a"},{"do":"type","text":"set works"}],"look_after":false}""");
+                await WaitFor(() => Note() == "set works", 1500);
+            }
+
+            // A window of another app comes to the front without Claude having seen it. Text must not go there.
+            string intruderState = Path.Combine(outDir, "intruder-state.json");
+            using (var intruder = Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { ArgumentList = { "--testpad", intruderState }, UseShellExecute = false })!)
+            {
+                try
+                {
+                    await WaitFor(() => File.Exists(intruderState), 15000);
+                    var wm = host.Orchestrator.Windows;
+                    await WaitFor(() => wm.List().Any(w => w.Pid == intruder.Id), 5000);
+                    var intruderWindow = wm.List().FirstOrDefault(w => w.Pid == intruder.Id);
+                    if (intruderWindow != null) wm.Focus(intruderWindow.Handle);
+                    bool inFront = await WaitFor(() => wm.Foreground().Pid == intruder.Id, 3000);
+                    r = await Tool("act", """{"steps":[{"do":"type","text":"stray text"}],"look_after":false}""");
+                    await Task.Delay(300);
+                    string intruderText = "<none>";
+                    try { intruderText = (string?)JsonNode.Parse(File.ReadAllText(intruderState))?["text"] ?? "<none>"; } catch { }
+                    Add("safety: text is not typed into a window that came to the front unseen",
+                        inFront && r.IsError && r.Text.Contains("active window is now") && intruderText == "" && Note() == "set works",
+                        $"in front={inFront}; other window got \"{intruderText}\"; note=\"{Note()}\"; {FirstLines(r.Text, 1)}");
+                }
+                finally
+                {
+                    try { intruder.Kill(); } catch { }
+                }
+            }
+            await Tool("windows", """{"action":"focus","window":"Claudive TestPad"}""");
+
+            confirmAnswer = false;
+            r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{delete.Id}}"}],"look_after":false}""");
+            Add("safety: a risky button asks first, and no means no", r.IsError && confirmsAsked.Any(q => q.Contains("Delete all")) && (bool?)State()?["deleted"] == false, FirstLines(r.Text, 2));
+            confirmAnswer = true;
+            r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{delete.Id}}"}],"look_after":false}""");
+            Add("safety: after yes, the risky click goes through", !r.IsError && (bool?)State()?["deleted"] == true, FirstLines(r.Text, 1));
+
+            r = await Tool("open", """{"target":"powershell"}""");
+            Add("safety: open refuses a command shell", r.IsError && r.Text.Contains("runs commands"), FirstLines(r.Text, 1));
+
+            var frame = ScreenFrame.Create(0, ScreenCapture.MonitorBounds()[0], settings.ScreenshotMaxEdge);
+            var barPoint = host.Bar.PointToScreen(new System.Windows.Point(host.Bar.ActualWidth / 2, 40));
+            var barImage = frame.ToImage((int)barPoint.X, (int)barPoint.Y);
+            r = await Tool("act", $$"""{"steps":[{"do":"click","x":{{barImage.X}},"y":{{barImage.Y}}}],"look_after":false}""");
+            Add("safety: Claudive will not click its own bar", r.IsError && r.Text.Contains("own window"), FirstLines(r.Text, 1));
+
+            settings.WorkMode = "teach";
+            r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{press.Id}}"}],"look_after":false}""");
+            Add("teach mode: acting is off", r.IsError && Count() == 2, FirstLines(r.Text, 1));
+
+            // ---- overlay
+            var ann = await Tool("annotate", $$"""{"shapes":[{"type":"circle","el":"{{press.Id}}","text":"Click here"},{"type":"arrow","from":[{{press.X + 220}},{{press.Y + 120}}],"to":[{{note.X}},{{note.Y}}],"color":"blue"},{"type":"highlight","el":"{{note.Id}}","color":"green"}],"seconds":20}""");
+            var say = await Tool("say", """{"text":"This is a Claudive caption. The self-test is running."}""");
+            await Task.Delay(700);
+            using (var shot = ScreenCapture.Capture(ScreenFrame.Create(0, ScreenCapture.MonitorBounds()[0], 1600)))
+                File.WriteAllBytes(Path.Combine(outDir, "overlay.jpg"), ScreenCapture.ToJpeg(shot, 85));
+            Add("annotate and say are accepted", !ann.IsError && !say.IsError, ann.Text + say.Text);
+            settings.WorkMode = "do";
+
+            // The bar can be kept out of captures. Compare its area with the setting on and off.
+            // The strip sampled is the top of the orange Send button, which no dark app behind the bar looks like.
+            var send = (System.Windows.FrameworkElement)host.Bar.FindName("SendButton");
+            var sendA = send.PointToScreen(new System.Windows.Point(8, 4));
+            var sendB = send.PointToScreen(new System.Windows.Point(send.ActualWidth - 8, 9));
+            var barRect = System.Drawing.Rectangle.FromLTRB((int)sendA.X, (int)sendA.Y, (int)sendB.X, (int)sendB.Y);
+            var visible = ScreenCapture.Thumb(barRect);
+            settings.HideFromCapture = true;
+            host.Bar.ApplyCaptureSetting();
+            await Task.Delay(250);
+            var hidden = ScreenCapture.Thumb(barRect);
+            settings.HideFromCapture = false;
+            host.Bar.ApplyCaptureSetting();
+            Add("privacy: the bar can be hidden from screen capture", ScreenCapture.Difference(visible, hidden) > 0.8,
+                $"changed share {ScreenCapture.Difference(visible, hidden):0.00}");
+
+            // ---- pictures of the parts a person answers to, saved for a look afterwards
+            await Tool("annotate", """{"shapes":[],"clear":true}""");
+            byte[] BarShot()
+            {
+                var a1 = host.Bar.PointToScreen(new System.Windows.Point(0, 0));
+                var b1 = host.Bar.PointToScreen(new System.Windows.Point(host.Bar.ActualWidth, host.Bar.ActualHeight));
+                var rect = System.Drawing.Rectangle.FromLTRB((int)a1.X, (int)a1.Y, (int)b1.X, (int)b1.Y);
+                using var bmp = ScreenCapture.CaptureScaled(rect, rect.Size);
+                return ScreenCapture.ToJpeg(bmp, 88);
+            }
+            // ---- the confirm question, in a window of its own
+            byte[] ConfirmShot()
+            {
+                var a1 = host.Confirm.PointToScreen(new System.Windows.Point(0, 0));
+                var b1 = host.Confirm.PointToScreen(new System.Windows.Point(host.Confirm.ActualWidth, host.Confirm.ActualHeight));
+                var rect = System.Drawing.Rectangle.FromLTRB((int)a1.X, (int)a1.Y, (int)b1.X, (int)b1.Y);
+                using var bmp = ScreenCapture.CaptureScaled(rect, rect.Size);
+                return ScreenCapture.ToJpeg(bmp, 90);
+            }
+            bool ConfirmOnTop()
+            {
+                nint h = new System.Windows.Interop.WindowInteropHelper(host.Confirm).Handle;
+                return h != 0 && host.Confirm.IsVisible && (Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE) & 0x8) != 0;
+            }
+            {
+                using var c1 = new CancellationTokenSource();
+                var asked = host.Confirm.Ask("Delete the folder \"old_rendered_video\" for good?", 20, c1.Token);
+                await Task.Delay(600);
+                File.WriteAllBytes(Path.Combine(outDir, "confirm-window.jpg"), ConfirmShot());
+                bool separate = ConfirmOnTop() && host.Confirm.Pending;
+                host.Confirm.Answer(false);
+                bool deny = await asked == false && !host.Confirm.IsVisible;
+
+                using var c2 = new CancellationTokenSource();
+                asked = host.Confirm.Ask("Send the email to the team?", 20, c2.Token);
+                await Task.Delay(200);
+                host.Confirm.Answer(true);
+                bool allow = await asked == true;
+
+                using var c3 = new CancellationTokenSource();
+                asked = host.Confirm.Ask("Buy the item?", 1, c3.Token);
+                bool timeout = await asked == false && !host.Confirm.IsVisible;
+
+                using var c4 = new CancellationTokenSource();
+                asked = host.Confirm.Ask("Install the app?", 20, c4.Token);
+                await Task.Delay(200);
+                c4.Cancel();
+                bool cancelled = false;
+                try { await asked; } catch (OperationCanceledException) { cancelled = true; }
+                await Task.Delay(100);
+                cancelled &= !host.Confirm.IsVisible;
+                // Real mouse clicks, as a person makes them: on the word, and near the button's edge.
+                async Task<bool?> ClickAnswer(System.Windows.Controls.Button button, double fx, double fy)
+                {
+                    using var cc = new CancellationTokenSource();
+                    var q = host.Confirm.Ask("Send this email to the team?", 20, cc.Token);
+                    await Task.Delay(400);
+                    var pt = button.PointToScreen(new System.Windows.Point(button.ActualWidth * fx, button.ActualHeight * fy));
+                    await Task.Run(() => host.Orchestrator.Input.Click((int)pt.X, (int)pt.Y, ClaudiveMouse.Left, 1, [], CancellationToken.None));
+                    var done = await Task.WhenAny(q, Task.Delay(1500));
+                    if (done != q) { host.Confirm.Answer(false); await q; return null; }
+                    return await q;
+                }
+                {
+                    using var ch = new CancellationTokenSource();
+                    var q = host.Confirm.Ask("Send this email to the team?", 20, ch.Token);
+                    await Task.Delay(300);
+                    host.Confirm.ShowHeard("Hello.");
+                    await Task.Delay(500);
+                    File.WriteAllBytes(Path.Combine(outDir, "confirm-heard.jpg"), ConfirmShot());
+                    string? line = host.Confirm.HeardLine;
+                    host.Confirm.Answer(false);
+                    await q;
+                    using var ch2 = new CancellationTokenSource();
+                    q = host.Confirm.Ask("Delete the file?", 20, ch2.Token);
+                    await Task.Delay(100);
+                    bool clearedForNext = host.Confirm.HeardLine == null;
+                    host.Confirm.Answer(false);
+                    await q;
+                    Add("confirm window: a misheard answer is shown, and cleared for the next question", line != null && line.Contains("Hello") && clearedForNext, line ?? "not shown");
+                }
+                {
+                    // ---- toasts: smaller text, the time from Settings, stays under the mouse, a real click on ×, off switch, voice phrase
+                    var input = host.Orchestrator.Input;
+                    var scr = ScreenCapture.MonitorBounds()[0];
+                    await Task.Run(() => input.MoveTo(scr.X + 150, scr.Y + 150, CancellationToken.None));
+                    host.Settings.ShowToasts = true;
+                    host.Settings.ToastDo = 1;
+                    host.ShowCaption("Typed lantern in a new Notepad tab.", speak: false);
+                    await Task.Delay(350);
+                    bool shown = host.Toast.Shown != null;
+                    var a2 = host.Toast.PointToScreen(new System.Windows.Point(0, 0));
+                    var b2 = host.Toast.PointToScreen(new System.Windows.Point(host.Toast.ActualWidth, host.Toast.ActualHeight));
+                    var trect = System.Drawing.Rectangle.FromLTRB((int)a2.X, (int)a2.Y, (int)b2.X, (int)b2.Y);
+                    using (var tb = ScreenCapture.CaptureScaled(trect, trect.Size)) File.WriteAllBytes(Path.Combine(outDir, "toast.jpg"), ScreenCapture.ToJpeg(tb, 92));
+                    await Task.Delay(1100);
+                    bool goneAfterOne = host.Toast.Shown == null;
+
+                    host.ShowCaption("Opened WhatsApp.", speak: false);
+                    await Task.Delay(200);
+                    var mid = host.Toast.PointToScreen(new System.Windows.Point(host.Toast.ActualWidth * 0.35, host.Toast.ActualHeight / 2));
+                    await Task.Run(() => input.MoveTo((int)mid.X, (int)mid.Y, CancellationToken.None));
+                    await Task.Delay(1700);
+                    bool staysUnderMouse = host.Toast.Shown != null;
+                    await Task.Run(() => input.MoveTo(scr.X + 150, scr.Y + 150, CancellationToken.None));
+                    await Task.Delay(1400);
+                    bool goesAfterLeave = host.Toast.Shown == null;
+
+                    host.Settings.ToastDo = 5;
+                    host.ShowCaption("Closed Calculator.", speak: false);
+                    await Task.Delay(300);
+                    var x = host.Toast.CloseButton;
+                    var xp = x.PointToScreen(new System.Windows.Point(x.ActualWidth / 2, x.ActualHeight / 2));
+                    await Task.Run(() => input.Click((int)xp.X, (int)xp.Y, ClaudiveMouse.Left, 1, [], CancellationToken.None));
+                    await Task.Delay(300);
+                    bool closedByClick = host.Toast.Shown == null;
+                    await Task.Run(() => input.MoveTo(scr.X + 150, scr.Y + 150, CancellationToken.None));
+
+                    host.Settings.ShowToasts = false;
+                    host.ShowCaption("This should not show.", speak: false);
+                    await Task.Delay(300);
+                    bool offHides = host.Toast.Shown == null;
+                    host.Settings.ShowToasts = true;
+                    host.Settings.ToastDo = 1;
+
+                    // Each mode has its own time; Teach and Ask can stay until the next toast.
+                    var defaults = new AppSettings();
+                    bool modeTimes = defaults.ToastSecondsFor("do") == 1 && defaults.ToastSecondsFor("teach") == 5 && defaults.ToastSecondsFor("ask") == 3
+                                     && AppSettings.CleanToastTime(0, 1, false) == 1 && AppSettings.CleanToastTime(0, 5, true) == 0;
+                    host.Settings.WorkMode = "teach";
+                    host.Settings.ToastTeach = AppSettings.UntilNextToast;
+                    host.ShowCaption("Step 2: draw two pointed ears on top of the head.", speak: false);
+                    await Task.Delay(2500);
+                    bool untilNext = host.Toast.Shown != null;
+                    host.ShowCaption("Step 3: draw the eyes.", speak: false);
+                    await Task.Delay(300);
+                    untilNext &= host.Toast.Shown == "Step 3: draw the eyes.";
+                    host.Toast.Dismiss();
+                    host.Settings.ToastTeach = 5;
+                    host.Settings.WorkMode = "do";
+                    bool phrase = modeTimes && untilNext && Claudive.Core.Voice.VoiceRouter.AppCommandFor("Close the message.") == "toast:close"
+                                  && Claudive.Core.Voice.VoiceRouter.AppCommandFor("dismiss") == "toast:close";
+                    Add("toast: shows, goes after 1 s, stays under the mouse, × closes it on a real click, can be turned off, \"close the message\" closes it",
+                        shown && goneAfterOne && staysUnderMouse && goesAfterLeave && closedByClick && offHides && phrase,
+                        $"shown={shown}, gone after 1 s={goneAfterOne}, stays under mouse={staysUnderMouse}, goes after leaving={goesAfterLeave}, × click={closedByClick}, off={offHides}, phrase={phrase}");
+                }
+                bool? allowWord = await ClickAnswer(host.Confirm.AllowButton, 0.5, 0.5);
+                bool? allowEdge = await ClickAnswer(host.Confirm.AllowButton, 0.1, 0.25);
+                bool? denyWord = await ClickAnswer(host.Confirm.DenyButton, 0.5, 0.5);
+                Add("confirm window: real mouse clicks on Allow (word and edge) and Deny are received",
+                    allowWord == true && allowEdge == true && denyWord == false,
+                    $"allow on the word={allowWord?.ToString() ?? "not received"}, allow near the edge={allowEdge?.ToString() ?? "not received"}, deny={denyWord?.ToString() ?? "not received"}");
+
+                Add("confirm window: its own window on top; Deny is no, Allow is yes, no answer is no, Stop takes it down",
+                    separate && deny && allow && timeout && cancelled,
+                    $"own window on top={separate}, deny={deny}, allow={allow}, timeout={timeout}, stop={cancelled}");
+            }
+            host.Bar.SetLive("open chrome and go to my em");
+            await Task.Delay(300);
+            File.WriteAllBytes(Path.Combine(outDir, "bar-live.jpg"), BarShot());
+            host.Bar.SetLive("");
+            host.Bar.ShowSetup("Claude is not signed in on this PC. Open a terminal, run \"claude auth login\", then press Check again.");
+            await Task.Delay(400);
+            File.WriteAllBytes(Path.Combine(outDir, "bar-setup.jpg"), BarShot());
+            host.Bar.ShowSetup(null);
+
+            var settingsWindow = new SettingsWindow(settings, "Windows built-in") { Topmost = true };
+            settingsWindow.Show();
+            await Task.Delay(700);
+            {
+                var a2 = settingsWindow.PointToScreen(new System.Windows.Point(0, 0));
+                var b2 = settingsWindow.PointToScreen(new System.Windows.Point(settingsWindow.ActualWidth, settingsWindow.ActualHeight));
+                var rect = System.Drawing.Rectangle.FromLTRB((int)a2.X - 10, (int)a2.Y - 40, (int)b2.X + 10, (int)b2.Y + 10);
+                using var bmp = ScreenCapture.CaptureScaled(rect, rect.Size);
+                File.WriteAllBytes(Path.Combine(outDir, "settings.jpg"), ScreenCapture.ToJpeg(bmp, 85));
+            }
+            settingsWindow.Close();
+
+            // ---- always on top: the pin sets and clears the window's "topmost" style
+            nint barHwnd = new System.Windows.Interop.WindowInteropHelper(host.Bar).Handle;
+            bool IsTopmost() => (Native.GetWindowLongPtr(barHwnd, Native.GWL_EXSTYLE) & 0x8) != 0; // WS_EX_TOPMOST
+            host.Bar.SetPinned(true);
+            await Task.Delay(150);
+            bool onTop = IsTopmost();
+            host.Bar.SetPinned(false);
+            await Task.Delay(150);
+            bool notOnTop = !IsTopmost();
+            host.Bar.SetPinned(true);
+            Add("always on top: the pin turns it on and off", onTop && notOnTop, $"pinned={onTop}, unpinned stays on top={!notOnTop}");
+
+            // ---- a question comes to the front even with the pin off
+            host.Bar.SetPinned(false);
+            await Task.Delay(150);
+            using (var cts = new CancellationTokenSource())
+            {
+                var asked = host.Confirm.Ask("Delete the \"old_rendered_video\" folder?", 20, cts.Token);
+                await Task.Delay(200);
+                bool upWhileAsking = ConfirmOnTop();
+                bool barLeftAlone = !IsTopmost();
+                host.Confirm.Answer(false);
+                await asked;
+                await Task.Delay(150);
+                Add("confirm: the question is on top even when the pin is off, and the bar is left as it was", upWhileAsking && barLeftAlone && !IsTopmost(),
+                    $"question on top={upWhileAsking}, bar unpinned while asking={barLeftAlone}, bar unpinned after={!IsTopmost()}");
+            }
+            host.Bar.SetPinned(true);
+
+            // ---- the line around the screen is off unless chosen
+            settings.ShowScreenEdge = false;
+            host.ApplyActing(true);
+            await Task.Delay(150);
+            bool edgeOff = !host.ScreenEdgeShown;
+            settings.ShowScreenEdge = true;
+            host.ApplyActing(true);
+            await Task.Delay(150);
+            bool edgeOn = host.ScreenEdgeShown;
+            host.ApplyActing(false);
+            settings.ShowScreenEdge = false;
+            Add("screen edge: off by default, on when chosen in Settings", edgeOff && edgeOn, $"off-by-default={edgeOff}, shown-when-on={edgeOn}");
+
+            // ---- the small floating orb
+            byte[] OrbShot()
+            {
+                var a1 = host.Orb.PointToScreen(new System.Windows.Point(0, 0));
+                var b1 = host.Orb.PointToScreen(new System.Windows.Point(host.Orb.ActualWidth, host.Orb.ActualHeight));
+                var rect = System.Drawing.Rectangle.FromLTRB((int)a1.X - 20, (int)a1.Y - 20, (int)b1.X + 20, (int)b1.Y + 20);
+                using var bmp = ScreenCapture.CaptureScaled(rect, rect.Size);
+                return ScreenCapture.ToJpeg(bmp, 90);
+            }
+            settings.OrbLeft = settings.OrbTop = null;
+            host.Collapse();
+            await Task.Delay(400);
+            bool collapsed = host.Orb.IsVisible && !host.Bar.IsVisible && settings.Compact;
+            File.WriteAllBytes(Path.Combine(outDir, "orb-idle.jpg"), OrbShot());
+            host.Orb.SetCapturing(true);
+            host.Orb.SetLevel(0.6f);
+            host.Orb.SetLabel("open the calculator and", sticky: true);
+            await Task.Delay(400);
+            File.WriteAllBytes(Path.Combine(outDir, "orb-listening.jpg"), OrbShot());
+            host.Orb.SetCapturing(false);
+            host.Orb.SetState(AgentState.Acting);
+            host.Orb.SetActivity("click Save, type 12 characters");
+            await Task.Delay(400);
+            File.WriteAllBytes(Path.Combine(outDir, "orb-working.jpg"), OrbShot());
+            host.Orb.SetState(AgentState.Idle);
+            host.Orb.SetLabel("");
+
+            bool barForQuestion, orbBack;
+            using (var cts = new CancellationTokenSource())
+            {
+                var asked = host.Confirm.Ask("Delete the \"old_rendered_video\" folder?", 20, cts.Token);
+                await Task.Delay(300);
+                barForQuestion = ConfirmOnTop() && host.Orb.IsVisible && !host.Bar.IsVisible;
+                host.Confirm.Answer(false);
+                await asked;
+                await Task.Delay(300);
+                orbBack = host.Orb.IsVisible && !host.Bar.IsVisible && !host.Confirm.IsVisible;
+            }
+            host.Expand(focus: false);
+            await Task.Delay(300);
+            bool expanded = host.Bar.IsVisible && !host.Orb.IsVisible && !settings.Compact;
+            Add("orb: shrink to the orb, a question shows its own window while the orb stays, open again", collapsed && barForQuestion && orbBack && expanded,
+                $"collapsed={collapsed}, question window with orb kept={barForQuestion}, gone after={orbBack}, expanded={expanded}");
+
+            // ---- pictures of the themed menus and windows (looked at by eye, not judged here)
+            {
+                async Task Snap(string name, System.Drawing.Rectangle rect)
+                {
+                    await Task.Delay(450);
+                    var screen = System.Windows.Forms.Screen.PrimaryScreen!.Bounds;
+                    rect.Intersect(screen);
+                    using var bmp = ScreenCapture.CaptureScaled(rect, rect.Size);
+                    File.WriteAllBytes(Path.Combine(outDir, name), ScreenCapture.ToJpeg(bmp, 90));
+                }
+                IEnumerable<T> FindAll<T>(DependencyObject root) where T : DependencyObject
+                {
+                    for (int k = 0; k < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); k++)
+                    {
+                        var c = System.Windows.Media.VisualTreeHelper.GetChild(root, k);
+                        if (c is T t) yield return t;
+                        foreach (var d in FindAll<T>(c)) yield return d;
+                    }
+                }
+                System.Drawing.Rectangle Frame(Window w)
+                {
+                    Native.GetWindowRect(new System.Windows.Interop.WindowInteropHelper(w).Handle, out var r);
+                    return System.Drawing.Rectangle.FromLTRB(r.Left - 6, r.Top - 6, r.Right + 6, r.Bottom + 6);
+                }
+                System.Drawing.Rectangle Around(Window w, int extraW, int extraH)
+                {
+                    var a = w.PointToScreen(new System.Windows.Point(0, 0));
+                    var b = w.PointToScreen(new System.Windows.Point(w.ActualWidth, w.ActualHeight));
+                    return System.Drawing.Rectangle.FromLTRB((int)a.X - 10, (int)a.Y - 10, (int)b.X + extraW, (int)b.Y + extraH);
+                }
+                var shots = new List<string>();
+                host.Bar.Left = 80; host.Bar.Top = 60;
+                await Task.Delay(200);
+                host.Bar.MenuButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                await Task.Delay(300);
+                if (host.Bar.LastMenu?.Items[0] is System.Windows.Controls.MenuItem models) models.IsSubmenuOpen = true;
+                await Snap("ui-gear-menu.jpg", Around(host.Bar, 260, 380)); shots.Add("gear");
+                host.Bar.LastMenu!.IsOpen = false;
+                host.Bar.MicButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                await Snap("ui-mic-menu.jpg", Around(host.Bar, 0, 260)); shots.Add("mic");
+                host.Bar.LastMenu!.IsOpen = false;
+
+                host.Collapse();
+                await Task.Delay(300);
+                host.Orb.ShowMenu();
+                await Snap("ui-orb-menu.jpg", System.Drawing.Rectangle.Inflate(Around(host.Orb, 0, 0), 280, 330)); shots.Add("orb");
+                host.Orb.LastMenu!.IsOpen = false;
+                host.Expand(focus: false);
+
+                var sw = new SettingsWindow(settings, "test engine") { WindowStartupLocation = WindowStartupLocation.Manual, Left = 120, Top = 120, Height = 640, Topmost = true };
+                sw.Show();
+                await Task.Delay(400);
+                await Task.Delay(400);
+                await Snap("ui-settings.jpg", Frame(sw)); shots.Add("settings");
+                var combo = FindChild<System.Windows.Controls.ComboBox>(sw);
+                if (combo != null) combo.IsDropDownOpen = true;
+                await Snap("ui-settings-dropdown.jpg", Frame(sw)); shots.Add("dropdown");
+                if (combo != null) combo.IsDropDownOpen = false;
+                foreach (var page in sw.PageNames.Skip(1))
+                {
+                    sw.ShowPage(page);
+                    await Task.Delay(300);
+                    await Snap($"ui-settings-{page.ToLowerInvariant()}.jpg", Frame(sw));
+                }
+                sw.ShowPage("Toasts");
+                await Task.Delay(200);
+                foreach (var rb in FindAll<System.Windows.Controls.RadioButton>(sw))
+                    if (rb.Content as string == "Teach") rb.IsChecked = true;
+                await Task.Delay(200);
+                var teachBox = FindAll<System.Windows.Controls.ComboBox>(sw).FirstOrDefault(c => c.IsVisible);
+                if (teachBox != null) teachBox.IsDropDownOpen = true;
+                await Task.Delay(300);
+                await Snap("ui-settings-toasts-teach.jpg", new System.Drawing.Rectangle(Frame(sw).X, Frame(sw).Y, Frame(sw).Width, Frame(sw).Height + 260));
+                if (teachBox != null) teachBox.IsDropDownOpen = false;
+                shots.Add("settings pages");
+                {
+                    // ---- the orb shows the chosen avatar, in 2D or 3D, and can float
+                    sw.ShowPage("Personalization");
+                    await Task.Delay(400);
+                    foreach (var rb in FindAll<System.Windows.Controls.RadioButton>(sw))
+                        if (rb.Content as string == "3D") rb.IsChecked = true;
+                    await Task.Delay(400);
+                    await Snap("ui-settings-personalization-3d.jpg", Frame(sw));
+                    var facingSlider = FindAll<System.Windows.Controls.Slider>(sw).FirstOrDefault();
+                    if (facingSlider != null) { facingSlider.Value = 0; await Task.Delay(300); await Snap("ui-settings-facing-left.jpg", Frame(sw)); facingSlider.Value = 2; }
+                    // As in the report: "Large" picked and holding the keyboard focus; its edges must not be cut.
+                    sw.ShowPage("Claude");
+                    await Task.Delay(400);
+                    foreach (var rb in FindAll<System.Windows.Controls.RadioButton>(sw))
+                        if (System.Windows.Automation.AutomationProperties.GetName(rb) == "Large (Slower)") { rb.IsChecked = true; rb.Focus(); }
+                    FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault()?.ScrollToVerticalOffset(220);
+                    await Task.Delay(400);
+                    await Snap("ui-settings-segment-focus.jpg", Frame(sw));
+                    bool allTurns = Avatars.All.All(av => Enumerable.Range(0, 5).All(k => Avatars.Image(av.Id, "3d", k) != null));
+                    var orb = host.Orb;
+                    bool wasShown = orb.IsVisible;
+                    orb.Left = 1300; orb.Top = 200;
+                    orb.Show();
+                    var picks = new[] { ("claudive", "2d"), ("claudive", "3d"), ("rivet", "2d"), ("rivet", "3d"), ("june", "3d") };
+                    var seen = new List<string>();
+                    int n = 0;
+                    foreach (var (id, st) in picks)
+                    {
+                        settings.Avatar = id; settings.AvatarStyle = st; settings.AvatarFloat = false;
+                        orb.ApplyAvatar();
+                        await Task.Delay(250);
+                        await Snap($"ui-orb-{id}-{st}.jpg", Frame(orb));
+                        seen.Add($"{id}/{st}={orb.AvatarName}{(orb.AvatarImage != null ? "+picture" : "+mark")}");
+                        n++;
+                    }
+                    settings.AvatarFloat = true;
+                    orb.ApplyAvatar();
+                    bool floats = orb.Floating;
+                    settings.AvatarFloat = false; settings.Avatar = "claudive"; settings.AvatarStyle = "2d";
+                    orb.ApplyAvatar();
+                    if (!wasShown) orb.Hide();
+                    bool ok = seen[0] == "claudive/2d=Claudive+mark" && seen[1] == "claudive/3d=Claudive+picture"
+                              && seen[3] == "rivet/3d=Rivet+picture" && floats && !orb.Floating && Avatars.All.Count == 65 && allTurns;
+                    Add("avatar: the orb shows Claudive or a hero in 2D or 3D, and floats when asked", ok,
+                        string.Join(", ", seen) + $", floats={floats}, avatars={Avatars.All.Count}, all five turns={allTurns}");
+                }
+                sw.Close();
+
+                using (var tray = new TrayIcon(settings))
+                {
+                    var strip = tray.ShowMenuAt(new System.Drawing.Point(900, 200));
+                    await Snap("ui-tray-menu.jpg", new System.Drawing.Rectangle(890, 190, 320, 300)); shots.Add("tray");
+                    strip.Close();
+                }
+
+                var closeMsg = Task.Run(async () => { await Task.Delay(2200); await host.Bar.Dispatcher.InvokeAsync(() => { foreach (Window w in Application.Current.Windows) if (w is ThemedMessage) w.Close(); }); });
+                _ = host.Bar.Dispatcher.BeginInvoke(() => ThemedMessage.Show(null, "Daily token budget: a whole number is needed.", "Claudive settings", warning: true));
+                await Task.Delay(900);
+                foreach (Window w in Application.Current.Windows) if (w is ThemedMessage tm) { await Snap("ui-message.jpg", Frame(tm)); shots.Add("message"); }
+                await closeMsg;
+                Add("theme: pictures of the menus and windows were saved", shots.Count == 8, string.Join(", ", shots));
+            }
+
+            // ---- other tools
+            var rt = await Tool("routine", """{"action":"save","name":"morning","steps":"Open the calendar. Open the mail app."}""");
+            var rg = await Tool("routine", """{"action":"get","name":"Morning"}""");
+            Add("routine: save and get", !rt.IsError && rg.Text.Contains("Open the calendar"), rg.Text);
+
+            var wl = await Tool("windows", """{"action":"list"}""");
+            Add("windows: list shows the practice window", wl.Text.Contains("Claudive TestPad") && !wl.Text.Contains("\"Claudive\" [Claudive]"), FirstLines(wl.Text, 4));
+
+            // ---- the brain, with a stand-in for the claude program
+            if (fakeClaude != null)
+            {
+                var orc = host.Orchestrator;
+                Add("brain: stand-in CLI found and signed in", orc.SetupProblem == null, orc.SetupProblem ?? "");
+
+                await Tool("windows", """{"action":"focus","window":"Claudive TestPad"}""");
+                int before = Count();
+                await orc.SubmitAsync(FakeAct($$"""{"do":"click","x":{{press.X}},"y":{{press.Y}} }"""));
+                bool done = await WaitFor(() => !orc.IsBusy && Said(transcript, "claude", "fake done"), 20000);
+                Add("brain: a request runs a tool and ends with a reply", done && Count() == before + 1 && orc.State == AgentState.Idle,
+                    $"count {before}->{Count()} state={orc.State} last={Last(transcript)}");
+                Add("brain: token use is counted", orc.Usage.SessionCalls > 0 && orc.Usage.Session.Total > 0, $"calls={orc.Usage.SessionCalls} tokens={orc.Usage.Session.Total}");
+
+                before = Count();
+                _ = orc.SubmitAsync(FakeAct($$"""{"do":"wait","ms":4000},{"do":"wait","ms":4000},{"do":"click","x":{{press.X}},"y":{{press.Y}} }"""));
+                await WaitFor(() => orc.State == AgentState.Acting, 6000);
+                await Task.Delay(500);
+                var sw = Stopwatch.StartNew();
+                await orc.StopAsync();
+                long stopMs = sw.ElapsedMilliseconds;
+                await Task.Delay(600);
+                Add("stop: a running task halts quickly and the queued click is dropped", stopMs < 3500 && Count() == before && orc.State == AgentState.Idle && !orc.IsBusy,
+                    $"stopped in {stopMs} ms, count {before}->{Count()}, state={orc.State}");
+
+                settings.PauseOnUserInput = true;
+                before = Count();
+                _ = orc.SubmitAsync(FakeAct($$"""{"do":"wait","ms":3000},{"do":"click","x":{{press.X}},"y":{{press.Y}} }"""));
+                await WaitFor(() => orc.State == AgentState.Acting, 6000);
+                await Task.Delay(400);
+                orc.UserTookOver();
+                bool paused = await WaitFor(() => orc.State == AgentState.Paused && !orc.IsBusy, 10000);
+                Add("user first: taking over pauses the task and drops the queued click", paused && Count() == before && Said(transcript, "system", "Paused"),
+                    $"state={orc.State} busy={orc.IsBusy} count {before}->{Count()}");
+
+                await orc.ResumeAsync();
+                bool resumed = await WaitFor(() => orc.State == AgentState.Idle && !orc.IsBusy, 10000);
+                Add("user first: resume carries on", resumed, $"state={orc.State} last={Last(transcript)}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Add("self-test ran to the end", false, ex.ToString());
+        }
+        finally
+        {
+            try { if (!pad.HasExited) pad.Kill(); } catch { }
+            await host.DisposeAsync();
+        }
+
+        int failed = checks.Count(c => !c.Pass);
+        var report = new JsonObject
+        {
+            ["passed"] = checks.Count - failed,
+            ["failed"] = failed,
+            ["checks"] = new JsonArray(checks.Select(c => (JsonNode)new JsonObject { ["name"] = c.Name, ["pass"] = c.Pass, ["detail"] = c.Detail }).ToArray()),
+        };
+        File.WriteAllText(Path.Combine(outDir, "report.json"), report.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        return failed;
+    }
+
+    /// <summary>
+    /// One real request to Claude, start to finish: "Claudive.exe --livetest &lt;folder&gt; --ask "&lt;request&gt;"".
+    /// It uses the signed-in claude program and so a little of the plan's usage. The app runs as it
+    /// does for a person (pause on real mouse or key input, risky steps need a yes, and here every
+    /// such question is answered no). What happened is written to live-report.json.
+    /// </summary>
+    /// <summary>
+    /// A real teach lesson in a Paint window the test opens: after the first step, the test draws
+    /// with the mouse like a user and never asks for the next step. Claudive must notice the
+    /// progress and give the next steps on its own. The Paint window is closed at the end.
+    /// </summary>
+    public static async Task<int> RunTeachLiveAsync(string outDir)
+    {
+        Directory.CreateDirectory(outDir);
+        Environment.SetEnvironmentVariable("CLAUDIVE_DATA_DIR", Path.Combine(outDir, "data"));
+        var settings = new AppSettings { VoiceMode = "off", ConfirmTimeoutSeconds = 5, WorkMode = "teach", ShowToasts = true };
+        var host = new AppHost(settings, withTray: false, withHooks: true);
+        var clock = Stopwatch.StartNew();
+        var lines = new List<string>();
+        void Note(string line) { lock (lines) lines.Add($"{clock.Elapsed.TotalSeconds,6:0.0}s  {line}"); }
+        var replies = new List<string>();
+        host.Orchestrator.Transcript += item => { Note($"{item.Role}: {item.Text}"); if (item.Role == "claude") lock (replies) replies.Add(item.Text); };
+        Claudive.Core.Brain.TimingTrace.Listener = Note;
+        var orc = host.Orchestrator;
+        var report = new JsonObject();
+        int paintPid = 0;
+        try
+        {
+            host.Bar.Show();
+            await host.StartAsync();
+            if (orc.SetupProblem != null) throw new InvalidOperationException(orc.SetupProblem);
+
+            // A Paint window of the test's own.
+            var before = orc.Windows.List().Where(w => w.Process.Contains("paint", StringComparison.OrdinalIgnoreCase)).Select(w => w.Handle).ToHashSet();
+            Process.Start(new ProcessStartInfo("mspaint") { UseShellExecute = true });
+            Claudive.Core.Desktop.WindowInfo? paint = null;
+            for (int t = 0; t < 60 && paint == null; t++)
+            {
+                await Task.Delay(250);
+                paint = orc.Windows.List().FirstOrDefault(w => w.Process.Contains("paint", StringComparison.OrdinalIgnoreCase) && !before.Contains(w.Handle));
+            }
+            if (paint == null) throw new InvalidOperationException("Paint did not open.");
+            Native.GetWindowThreadProcessId(paint.Handle, out uint pid);
+            paintPid = (int)pid;
+            orc.Windows.Focus(paint.Handle);
+            Native.ShowWindow(paint.Handle, 3); // maximized, so the canvas is in a known place
+            await Task.Delay(1500);
+            Note($"Paint opened (pid {paintPid})");
+
+            int steps0 = 0;
+            async Task<bool> WaitForNewStep(int had, int seconds)
+            {
+                var w = Stopwatch.StartNew();
+                while (w.Elapsed.TotalSeconds < seconds)
+                {
+                    await Task.Delay(250);
+                    lock (replies) if (replies.Count > had && !orc.IsBusy) return true;
+                }
+                return false;
+            }
+
+            clock.Restart();
+            await orc.SubmitAsync("Teach me how to draw a simple cat in Paint, step by step. The pencil is already selected.");
+            bool first = await WaitForNewStep(0, 90);
+            lock (replies) steps0 = replies.Count;
+            Note($"first step given: {first}");
+
+            // The middle of the screen is canvas in a maximized Paint window.
+            var scr = System.Windows.Forms.Screen.FromHandle(paint.Handle).Bounds;
+            int cx = scr.X + scr.Width / 2, cy = scr.Y + scr.Height / 2 + 40;
+            var input = orc.Input;
+            async Task Shape((double X, double Y)[] pts)
+            {
+                await Task.Run(() =>
+                {
+                    for (int k = 0; k + 1 < pts.Length; k++)
+                        input.Drag(cx + (int)pts[k].X, cy + (int)pts[k].Y, cx + (int)pts[k + 1].X, cy + (int)pts[k + 1].Y, CancellationToken.None);
+                });
+            }
+            (double, double)[] Ring(double ox, double oy, double r, int n = 16) =>
+                Enumerable.Range(0, n + 1).Select(k => (ox + r * Math.Cos(2 * Math.PI * k / n), oy + r * Math.Sin(2 * Math.PI * k / n))).ToArray();
+
+            // The "user" draws: head, then ears, then eyes and nose, then whiskers. No words.
+            var drawings = new (string Name, (double, double)[][] Shapes)[]
+            {
+                ("head", [Ring(0, 0, 110)]),
+                ("ears", [[(-90, -60), (-75, -170), (-25, -105)], [(25, -105), (75, -170), (90, -60)]]),
+                ("eyes and nose", [Ring(-40, -20, 14, 10), Ring(40, -20, 14, 10), [(-10, 15), (10, 15), (0, 28), (-10, 15)]]),
+                ("whiskers and mouth", [[(-20, 30), (-120, 15)], [(-20, 38), (-120, 45)], [(20, 30), (120, 15)], [(20, 38), (120, 45)], [(0, 28), (-14, 45)], [(0, 28), (14, 45)]]),
+            };
+            var results = new JsonArray();
+            {
+                // A barely started step: a short arc of the head. Claude should look and say nothing yet.
+                int had;
+                lock (replies) had = replies.Count;
+                Note("user draws a small part of the head");
+                await Shape(Ring(0, 0, 110, 16).Take(3).ToArray());
+                bool spoke = await WaitForNewStep(had, 14);
+                bool waited;
+                lock (lines) waited = lines.Any(l => l.Contains("not far enough yet"));
+                Note($"after a small part: a next step was given = {spoke}, a quiet wait = {waited}");
+                results.Add(new JsonObject { ["drew"] = "a small part of the head", ["nextStepWithoutAsking"] = spoke, ["quietWait"] = waited });
+            }
+            foreach (var (name, shapes) in drawings)
+            {
+                int had;
+                lock (replies) had = replies.Count;
+                Note($"user draws the {name}");
+                foreach (var s in shapes) await Shape(s);
+                bool next = await WaitForNewStep(had, 45);
+                Note($"after the {name}: next step given on its own = {next}");
+                results.Add(new JsonObject { ["drew"] = name, ["nextStepWithoutAsking"] = next });
+            }
+            using (var shot = ScreenCapture.CaptureScaled(scr, new System.Drawing.Size(scr.Width / 2, scr.Height / 2)))
+                File.WriteAllBytes(Path.Combine(outDir, "teach-paint.jpg"), ScreenCapture.ToJpeg(shot, 85));
+            await orc.SubmitAsync("stop");
+            await Task.Delay(500);
+            report["steps"] = results;
+            report["stillWatchingAfterStop"] = orc.IsWatching;
+            var u = orc.Usage.Session;
+            report["tokens"] = new JsonObject { ["input"] = u.Input, ["output"] = u.Output, ["cacheRead"] = u.CacheRead, ["cacheWrite"] = u.CacheWrite };
+        }
+        catch (Exception ex) { report["error"] = ex.Message; }
+        finally
+        {
+            // Only the Paint window this test opened, by its process id; the drawing is not kept.
+            if (paintPid != 0) try { Process.GetProcessById(paintPid).Kill(); Note($"closed the test's Paint (pid {paintPid})"); } catch { }
+            lock (lines) report["log"] = new JsonArray(lines.Select(l => (JsonNode)l).ToArray());
+            File.WriteAllText(Path.Combine(outDir, "live-report.json"), report.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            await host.DisposeAsync();
+        }
+        return report["error"] == null ? 0 : 1;
+    }
+
+    public static async Task<int> RunLiveAsync(string outDir, string request, int timeoutSeconds = 240, string? model = null, bool cold = false, bool refresh = false, string? first = null)
+    {
+        Directory.CreateDirectory(outDir);
+        Environment.SetEnvironmentVariable("CLAUDIVE_DATA_DIR", Path.Combine(outDir, "data"));
+
+        var settings = new AppSettings { VoiceMode = "off", ConfirmTimeoutSeconds = 5 };
+        if (model != null) settings.Model = model;
+        if (refresh) settings.FollowUpSeconds = 5;
+        var host = new AppHost(settings, withTray: false, withHooks: true);
+        var clock = Stopwatch.StartNew();
+        var lines = new List<string>();
+        void Note(string line) { lock (lines) lines.Add($"{clock.Elapsed.TotalSeconds,6:0.0}s  {line}"); }
+
+        var confirms = new JsonArray();
+        host.AutoConfirm = q => { lock (confirms) confirms.Add(q); Note("confirm asked (answered no): " + q); return false; };
+        host.Orchestrator.Transcript += item => Note($"{item.Role}: {item.Text}");
+        host.Orchestrator.StateChanged += s => Note("state: " + s);
+        Claudive.Core.Brain.TimingTrace.Listener = Note;
+        var orc = host.Orchestrator;
+
+        var notepadsBefore = orc.Windows.List().Where(w => w.Process.Contains("notepad", StringComparison.OrdinalIgnoreCase)).Select(w => w.Handle).ToHashSet();
+        string outcome;
+        var report = new JsonObject { ["request"] = request };
+        try
+        {
+            host.Bar.Show();
+            await host.StartAsync();
+            if (orc.SetupProblem != null)
+            {
+                outcome = "setup problem: " + orc.SetupProblem;
+            }
+            else
+            {
+                if (cold) orc.NewSession(); // as after 3 idle minutes: the request has to start a new claude process
+                if (first != null)
+                {
+                    // Requests just before, in the same conversation, separated by "|". A step
+                    // "wait:name" waits until a window of that name is in front, and stops the whole
+                    // test if none comes, so a later "close it" can never hit another window.
+                    foreach (var step in first.Split('|', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        if (step.StartsWith("wait:", StringComparison.Ordinal))
+                        {
+                            string want = step[5..];
+                            var w8 = Stopwatch.StartNew();
+                            var fgw = orc.Windows.Foreground();
+                            while (w8.Elapsed.TotalSeconds < 10 && !(fgw.Process.Contains(want, StringComparison.OrdinalIgnoreCase) || fgw.Title.Contains(want, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                await Task.Delay(150);
+                                fgw = orc.Windows.Foreground();
+                            }
+                            Note($"in front: \"{fgw.Title}\" [{fgw.Process}]");
+                            if (!(fgw.Process.Contains(want, StringComparison.OrdinalIgnoreCase) || fgw.Title.Contains(want, StringComparison.OrdinalIgnoreCase)))
+                                throw new InvalidOperationException($"\"{want}\" did not come to the front; the test stops here.");
+                            continue;
+                        }
+                        var t0 = Stopwatch.StartNew();
+                        await orc.SubmitAsync(step);
+                        while (orc.IsBusy && t0.Elapsed.TotalSeconds < 90) await Task.Delay(100);
+                        Note($"step \"{step}\" done in {t0.ElapsedMilliseconds} ms");
+                        await Task.Delay(1200);
+                    }
+                }
+                if (refresh)
+                {
+                    // A first request, then a wait past the (shortened) follow-up window: the idle
+                    // claude process must be replaced in the background, before the real request.
+                    await orc.SubmitAsync("Reply with the single word ok. Do not use any tool.");
+                    var warm = Stopwatch.StartNew();
+                    while (orc.IsBusy && warm.Elapsed.TotalSeconds < 60) await Task.Delay(150);
+                    Note("first request done; waiting 25 s");
+                    await Task.Delay(25000);
+                }
+                clock.Restart();
+                var before = orc.Windows.Foreground();
+                await orc.SubmitAsync(request);
+                var sent = orc.Windows.Foreground();
+                Note($"in front before the request: \"{before.Title}\" [{before.Process}]; when it was sent: \"{sent.Title}\" [{sent.Process}]");
+                bool finished = false;
+                long pausedSince = -1;
+                while (clock.Elapsed.TotalSeconds < timeoutSeconds)
+                {
+                    await Task.Delay(150);
+                    if (!orc.IsBusy && orc.State is AgentState.Idle or AgentState.Offline) { finished = true; break; }
+                    if (orc.State == AgentState.Paused && !orc.IsBusy)
+                    {
+                        if (pausedSince < 0) pausedSince = clock.ElapsedMilliseconds;
+                        else if (clock.ElapsedMilliseconds - pausedSince > 15000) break;
+                    }
+                    else pausedSince = -1;
+                }
+                outcome = finished ? "finished" : orc.State == AgentState.Paused ? "paused: real mouse or key input was seen" : "timed out";
+                report["seconds"] = Math.Round(clock.Elapsed.TotalSeconds, 1);
+                if (!finished) await orc.StopAsync();
+            }
+
+            await Task.Delay(400);
+            using (var shot = ScreenCapture.Capture(ScreenFrame.Create(0, ScreenCapture.MonitorBounds()[0], 1600)))
+                File.WriteAllBytes(Path.Combine(outDir, "final.jpg"), ScreenCapture.ToJpeg(shot, 80));
+
+            // What Notepad holds now, read through UI Automation.
+            var notepads = new JsonArray();
+            foreach (var w in orc.Windows.List().Where(w => w.Process.Contains("notepad", StringComparison.OrdinalIgnoreCase)))
+            {
+                var texts = new JsonArray();
+                foreach (var el in orc.Uia.ReadWindow(w.Handle, w.Bounds, 80, 4000, out _).Where(e => e.Role is "Document" or "Edit"))
+                    texts.Add(orc.Uia.ReadValue(el.Id) ?? "");
+                notepads.Add(new JsonObject { ["title"] = w.Title, ["openedDuringTest"] = !notepadsBefore.Contains(w.Handle), ["text"] = texts });
+            }
+            report["notepad"] = notepads;
+        }
+        catch (Exception ex)
+        {
+            outcome = "error: " + ex;
+        }
+
+        var u = orc.Usage.Session;
+        report["outcome"] = outcome;
+        report["model"] = settings.Model + " / " + settings.Effort;
+        report["modelCalls"] = orc.Usage.SessionCalls;
+        report["tokens"] = new JsonObject { ["input"] = u.Input, ["output"] = u.Output, ["cacheRead"] = u.CacheRead, ["cacheWrite"] = u.CacheWrite };
+        report["confirms"] = confirms;
+        lock (lines) report["log"] = new JsonArray(lines.Select(l => (JsonNode)l).ToArray());
+        File.WriteAllText(Path.Combine(outDir, "live-report.json"), report.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        await host.DisposeAsync();
+        return outcome == "finished" ? 0 : 1;
+    }
+
+    /// <summary>A request the stand-in CLI understands: call the act tool with these steps.</summary>
+    private static string FakeAct(string stepsJson) => "FAKE:[{\"tool\":\"act\",\"args\":{\"steps\":[" + stepsJson + "]}}]";
+
+    private static bool Said(List<TranscriptItem> transcript, string role, string part)
+    {
+        lock (transcript) return transcript.Any(t => t.Role == role && t.Text.Contains(part, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string Last(List<TranscriptItem> transcript)
+    {
+        lock (transcript) return transcript.Count == 0 ? "" : $"{transcript[^1].Role}: {transcript[^1].Text}";
+    }
+
+    private static string FirstLines(string text, int count) =>
+        string.Join(" | ", (text ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(count));
+
+    private static T? FindChild<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var c = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (c is T t) return t;
+            if (FindChild<T>(c) is { } found) return found;
+        }
+        return null;
+    }
+}

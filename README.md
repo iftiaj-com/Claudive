@@ -1,0 +1,418 @@
+# Claudive
+
+> The app was called "ClaudeDive" before. On its first start under the new
+> name, the old data folder `%LOCALAPPDATA%\ClaudeDive` is moved to
+> `%LOCALAPPDATA%\Claudive`, so settings, usage, routines and logs carry over.
+
+A Windows app that lets Claude work your PC from spoken or typed words. It runs on
+your Claude subscription: the app starts the `claude` program that is already
+installed and signed in on this PC. No API key is used.
+
+Claudive is a personal tool. It should not be shared or sold together with a
+Claude login. It never reads or copies the stored sign-in.
+
+## What it does
+
+- **A small bar that floats on the screen.** Type a request and press Enter, or
+  speak. The pin keeps the bar above all other windows.
+- **Three ways to work**: *Do* (Claude carries out the task), *Teach* (Claude
+  circles and points, you click), *Ask* (Claude answers about the screen and
+  touches nothing).
+- **Three ways to listen**: push to talk (hold `F9`), wake word ("Hey Claude"),
+  and continuous (open microphone, each finished sentence is sent).
+- **An overlay** that shows where Claude clicks, draws circles, arrows and
+  labels, and shows captions.
+- **Named controls, not only pixels.** Each look at the screen comes with a list
+  of buttons and fields from Windows UI Automation, so Claude can click
+  "Save" by name.
+
+## Requirements
+
+- Windows 10 or 11, x64
+- .NET 10 Desktop Runtime (to run) or the .NET 10 SDK (to build)
+- Claude Code CLI, signed in with your Claude plan:
+
+```powershell
+claude auth login
+```
+
+Claudive shows a notice with a **Check again** button until the sign-in is done.
+
+## Build and run
+
+```powershell
+dotnet build Claudive.sln
+```
+
+```powershell
+dotnet run --project src/Claudive.App
+```
+
+A ready-to-copy folder is made with:
+
+```powershell
+dotnet publish src/Claudive.App -c Release -r win-x64 --self-contained false -o publish
+```
+
+Then start `publish\Claudive.exe`.
+
+## Using it
+
+| Control | What it does |
+|---|---|
+| Text box | Type a request, press Enter. While Claude works, new text steers the running task. |
+| **Do / Teach / Ask** | Picks how Claude works. |
+| Mic button | Picks the listening mode, or turns voice off. |
+| Shrink | Turns the bar into the small floating orb. |
+| Pin | Always on top, on or off. |
+| Arrow | Shows or hides the activity log. |
+| Gear | Model, effort, new session, settings, quit. |
+| Send / Stop | Sends the text. Turns into Stop while Claude works. |
+
+### The floating orb
+
+The shrink button turns the bar into a small round orb that can sit anywhere
+on the screen and stays on top. Its ring shows the state: green when ready,
+amber while Claude thinks, orange while it works, blue while it waits for an
+OK, purple when paused. While you speak, the ring moves with your voice and
+the words show under it. Click the orb to open the bar, drag it to move it,
+right-click it for voice modes, stop, settings and quit. When Claude asks
+before a risky step, the bar comes up for the question and the orb returns
+after the answer. The orb or the bar is shown at the next start, as left.
+
+### Model and effort
+
+The gear menu picks the model and the effort. The default is Sonnet 5.5 at
+low effort.
+
+- **Model**: Haiku 5.5 is the quickest and lightest on your plan. Sonnet 5.5
+  is the balance. Opus 5.5 is the strongest and the heaviest on your plan.
+  Any other name the claude program accepts can be typed in Settings.
+- **Effort**: how long the model thinks before each step: low, medium, high,
+  xhigh or max. Low is the fastest and uses the least of your plan. Higher
+  effort can help with tricky tasks, at the cost of slower steps.
+
+A change applies from the next request, which starts a fresh session.
+
+Shortcuts (both can be changed in Settings):
+
+- `Ctrl+Alt+Space` brings up the bar. While Claude works, it stops the task.
+- `F9`, held down, is push to talk.
+
+Claude's work is shown by a halo around the cursor. An orange line around the
+whole screen can be turned on in Settings, under Look.
+
+### Stopping
+
+Any of these stops Claude at once and drops the steps that were queued:
+
+- the Stop button
+- `Esc` pressed twice
+- `Ctrl+Alt+Space`
+- saying "stop", "cancel" or "wait" (handled on the PC, no round trip to Claude)
+
+**You always come first.** When you move the mouse or press a key while Claude
+is acting, Claude pauses. Say or type "continue" to go on.
+
+### Voice
+
+Speech is turned into text on this PC. Claude never receives audio, and audio is
+never written to disk. Silence costs nothing: only finished sentences meant for
+Claude are sent.
+
+Two speech engines are supported:
+
+1. **Windows built-in.** Works with no download. Accuracy is modest. Short
+   commands, the wake phrase and "stop" work best.
+2. **A local sherpa-onnx model** (Moonshine, Whisper, Parakeet or SenseVoice).
+   The model folder is looked for in this order: *Speech model folder* in
+   Settings, `%LOCALAPPDATA%\Claudive\models\`, then a `models` folder
+   beside `Claudive.exe` or in one of the folders above it. Models are listed
+   at <https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models>. A model
+   is picked up at the next start. When the app folder is copied elsewhere, the
+   `models` folder has to go with it.
+
+   `sherpa-onnx-moonshine-base-en-int8` (English, about 275 MB unpacked) was
+   tested on a Ryzen 5 3550H without a GPU: clips of 1.4 to 6 s took 77 to
+   376 ms each, and all eight test clips were heard right. That is a small,
+   clean sample, not a measure of real microphone use.
+
+**Defaults.** Claudive starts as the small orb, with the microphone on in
+wake-word mode: it listens all the time but acts only after "Hey Claude".
+Silence and other speech are handled on this PC and use none of your plan.
+Windows shows its "microphone in use" icon while the app runs. Push to talk
+or voice off can be chosen from the mic button, the orb's menu, or by voice.
+
+**Microphone.** Settings > Voice > Microphone lists every microphone Windows
+offers. "Windows default microphone" follows the Windows sound settings. A
+chosen microphone is kept by name; if it is unplugged, the Windows default is
+used and a note says so. A Bluetooth headset can take about a second to start
+(0.8 s was measured for one on the test PC, 0.3 s for the built-in one), so in
+push-to-talk mode the first word can be cut if speech starts at once.
+
+**Commands for Claudive itself.** These are handled on this PC at once and
+use none of your plan. They count only when said on their own (in wake-word
+mode, after "Hey Claude"); a longer sentence goes to Claude as a request.
+
+| Say | Does |
+|---|---|
+| "shrink", "minimize" | turns the bar into the orb |
+| "expand", "open the bar" | opens the bar |
+| "use Sonnet", "use Opus", "use Haiku" | changes the model |
+| "effort low", "effort high", "effort max" … | changes the effort |
+| "new session" | starts a fresh session |
+| "pin it", "unpin" | always on top on or off |
+| "push to talk", "wake word", "open mic", "voice off" | changes the listening mode |
+| "open settings" | opens Settings |
+| "do mode", "teach mode", "ask mode" | changes the mode |
+
+**Dictation.** Say "dictate" (or "start dictating"), then speak: each sentence
+is typed where the cursor is, in any app, such as the Claude desktop app's chat
+box or an email. Claude is not involved and none of your plan is used. While
+dictating:
+
+- "new line" starts a new line (Shift+Enter).
+- "delete that" removes the last sentence typed.
+- "send" presses Enter and ends dictation.
+- "stop dictating" or "stop" ends it. It also ends after two quiet minutes.
+
+Nothing is typed into Claudive itself, a blocked app, or a password box, and
+text that looks like a card number or a key is not typed. Dictation does not
+start while Claude is working on a task.
+
+**Room noise.** In wake-word and open-mic mode the start and end of a sentence
+are found by loudness against the room's own noise level, which is learned
+while listening (about a third of a second after the microphone opens, and
+again when the room changes). A steady sound such as a fan is treated as
+noise. Speech has to stand out from the room by a factor of about 2.6. Music
+or other voices nearby can still be taken for speech; push to talk is the
+safer mode there.
+
+**Live text.** With a local model, the words of a sentence show up dimmed in
+the text box while it is still being spoken, about twice a second. They are a
+first guess and can change; only the final text is sent to Claude. It works by
+reading the phrase so far again on each pass, not by true streaming. It can be
+turned off in Settings ("Show words while I speak").
+
+In push-to-talk mode the microphone is opened only while the key is held.
+
+## Safety
+
+- Claude is asked to confirm, and Claudive also checks on its own, before a
+  click on a button such as Send, Post, Submit, Delete, Buy or Install. The
+  question appears in a window of its own, in the upper middle of the screen
+  you are using, above every other window, whether the bar, the orb or the pin
+  are on or off. It has Deny and Allow buttons, a countdown, and a short sound.
+  No answer counts as "no". Esc also answers no; no key answers yes, and the
+  window does not take the keyboard, so a key pressed in another app cannot
+  allow anything. Claude cannot click the window itself.
+- You can answer in your own words, spoken or typed in the bar. Any plain yes
+  ("sure", "yeah, do it", "go for it", "no problem, send it", "of course")
+  allows it; any plain no ("nah", "not now", "hold on", "absolutely not",
+  "don't send it") denies it. Case and punctuation do not matter. A reply that
+  mixes the two or adds a condition ("yes, but not that one") is not taken as
+  yes: the window shows what it heard and asks "Was that a yes or a no?".
+  After each answer Claudive says what happens next ("Okay, going ahead.").
+
+### Stop and go on, in your own words
+
+While Claude works, any plain stop ends the task at once, with no Claude step:
+"stop", "okay stop", "that's enough", "cancel that", "hold on a second",
+"never mind", "forget it", "let me do it", "don't continue". Typed in the bar,
+these work the same way. A request that only names a stop or cancel control
+("click the stop button", "cancel my order", "wait for the page to load") is
+sent to Claude as a request. When a reply could mean both, stop wins.
+
+After you take over the mouse or keys, Claude pauses. "Keep going", "carry
+on", "I'm done", "all yours" or "don't stop" pick the task up again. Claudive
+says what it did: "Okay, I stopped." or "Okay, picking up where I left off."
+- Passwords, card numbers and API keys are never typed by Claude. Password
+  boxes are refused. You are asked to type these.
+- Text is typed only into the app Claude last saw as active or last clicked.
+  When another window comes to the front in between, nothing is typed and
+  Claude is told to look again.
+- Apps on the block list (password managers by default) are blacked out in
+  screenshots and cannot be clicked.
+- Command shells and script files are not started by the `open` tool.
+- `Win+L` and `Ctrl+Alt+Delete` are not sent.
+- Text on the screen is treated as data, not as orders.
+- Claudive does not operate its own windows.
+- Admin (elevated) windows, UAC prompts and the lock screen cannot be driven by
+  a normal app. That is a Windows rule and it is left in place.
+
+## Privacy
+
+- Screenshots go to Claude through the `claude` program and are not stored by
+  Claudive.
+- A text-only action log is kept in `%LOCALAPPDATA%\Claudive\logs\`. Typed
+  text is not written to it.
+- The bar and overlay can be hidden from screen capture (on by default).
+
+## Usage
+
+The bar shows the tokens used today. A daily budget can be set in Settings;
+Claudive stops sending requests when it is reached. The plan-wide percentage
+(5-hour and weekly limits) is not reported by the CLI in this mode, so it is
+not shown.
+
+To keep turns fast and usage low, a new task starts a fresh session once the
+last one has been idle for a few minutes, so old screenshots are not carried
+along.
+
+## Settings and data
+
+Everything lives in `%LOCALAPPDATA%\Claudive\`: `settings.json`,
+`usage.json`, `routines.json`, `logs\`, `models\`. The folder can be moved with
+the `CLAUDIVE_DATA_DIR` environment variable.
+
+## How it is built
+
+```
+ mic -> sentence detection -> speech-to-text --+
+ typed text -----------------------------------+--> claude -p (stream-json)
+                                                       |  tool calls (MCP, 127.0.0.1 only)
+                                                       v
+                  look | act | open | windows | clipboard | annotate | say | confirm | routine
+                                                       |
+                              safety gate (stop, user first, confirm, block list)
+```
+
+| Project | Role |
+|---|---|
+| `src/Claudive.App` | The bar, overlay, tray icon, settings, self-test |
+| `src/Claudive.Core` | Claude session, tool server, input, capture, UI Automation, voice, safety, usage |
+| `tests/Claudive.Tests` | Unit tests |
+| `tests/FakeClaude` | A stand-in for the `claude` program, used by the self-test |
+
+## Tests
+
+```powershell
+dotnet test tests/Claudive.Tests
+```
+
+End-to-end self-test. It opens a practice window, moves the mouse and types for
+about half a minute, and needs no sign-in. Results and screen captures are
+written to the folder given:
+
+```powershell
+src\Claudive.App\bin\Debug\net10.0-windows\Claudive.exe --selftest C:\Temp\cd-selftest --fake tests\FakeClaude\bin\Debug\net10.0\FakeClaude.exe
+```
+
+Voice check with computer-spoken phrases (no microphone, no sound played).
+`--engine windows` forces the Windows engine, and `--wavs <folder>` also
+transcribes and times the 16 kHz mono WAV files in a folder:
+
+```powershell
+src\Claudive.App\bin\Debug\net10.0-windows\Claudive.exe --voicetest C:\Temp\cd-voicetest
+```
+
+One real request to Claude, start to finish. It needs the sign-in and uses a
+little of the plan (about 7,000 to 27,000 tokens in the runs made so far, most
+of them cache writes and reads). Every "may I?" question is answered no. The
+steps, token counts, what Notepad holds and a final screen capture are written
+to the folder given:
+
+```powershell
+src\Claudive.App\bin\Debug\net10.0-windows\Claudive.exe --livetest C:\Temp\cd-livetest --ask "Open Notepad and type hello"
+```
+
+Handshake between the installed `claude` program and the tool server (opt-in):
+
+```powershell
+$env:CLAUDIVE_REAL_CLI = "1"; dotnet test tests/Claudive.Tests --filter RealCli
+```
+
+## Limits
+
+- Claude sees screenshots and text, not a live video feed. Each step is a look,
+  then an action. It is slower than a person at the mouse.
+- Games and apps that draw their own controls give little or nothing to UI
+  Automation. Claude then works from the picture alone.
+- The Windows built-in speech engine mishears longer sentences, and in a test
+  with steady room noise mixed in it returned no text at all. A local model is
+  the better choice for wake-word and open-mic listening.
+
+## Speed
+
+- A fresh claude process is started in the background once the 3-minute
+  follow-up window ends, so the next request does not wait for start-up.
+- For a last step with a certain outcome (typing, keys, opening an app),
+  Claude sends its closing words in the tool's "done" field. If the steps go
+  through, Claudive shows them and ends the task without another Claude call.
+  Claude does not look at the screen after such a step.
+- For spoken requests, the screen is read while the speech is turned into
+  text. The look is used only if the same window is still in front.
+- The live test (`--livetest <dir> --ask "<request>"`) records a timing trace:
+  screen look, request sent, model replies, tool calls and their times.
+
+## Context and misheard names
+
+- Quick commands act on the window you mean, at once, with no Claude step:
+  "close the window", "close it" (the window in front; with several open,
+  the front one), "close WhatsApp", "close the folder", "minimize it",
+  "restore it" (the window last minimized), "maximize this", "switch to the
+  browser", "close the tab", "new tab", "go back", "refresh", "scroll down",
+  "zoom in", "minimize everything", "show the desktop". A name that matches no
+  open window, and anything longer, goes to Claude.
+- App names are matched to the Start menu with room for mishearing:
+  "whasapp" opens WhatsApp, "claud" or "cloud" opens Claude, "anti-gravit"
+  opens Antigravity, "browser" opens the default browser. Claude's open tool
+  uses the same matching. Programs that run commands (PowerShell, Command
+  Prompt, Terminal, WSL) are never started this way.
+- Claude is told to read "it", "this", "that" and "the window" from the
+  screen and the conversation, and to act on the closest guess for a misheard
+  name instead of asking again.
+- A bare "minimize", "bigger" or "smaller" now acts on the window or page in
+  front. To shrink Claudive itself, say "minimize Claudive" or "orb mode".
+
+## Toasts
+
+- Claude's short replies show as a small toast near the bottom of the screen
+  the mouse is on. It has a close (×) button, and stays while the mouse rests
+  on it.
+- Say or type "close the message" (also "dismiss", "close the toast", "hide
+  the message") to close it early.
+- Settings > Toasts: turn toasts on or off, and set how long they stay for
+  each mode. Do: 1 second. Teach: 5 seconds. Ask: 3 seconds. Each can be set
+  from 0.5 to 5 seconds; Teach and Ask can also stay "until the next toast".
+  Replies are always kept in the bar.
+
+## Teach mode follows along
+
+- After each step, Claudive watches the screen on this PC, at no cost, once a
+  second. When you have worked on the step (real mouse or key input and a
+  visible change) and paused for about 1.5 seconds, it asks Claude to look.
+- If the step is done or about 70% done, Claude gives the next step on its
+  own. If you have barely started, Claude answers "WAIT" and nothing is shown.
+- Checks are at least 5 seconds apart, stop after 10 quiet minutes, and are
+  capped at 40 per lesson. Each check is one Claude turn with a screenshot.
+- Say or type "stop" (or press Esc twice, or the hotkey) to end the lesson.
+  You can still say "what's next" at any time.
+- Settings > How Claude works: "In Teach mode, watch my progress and give the
+  next step on its own" (on by default).
+
+## Personalization
+
+- Settings > Personalization picks the avatar shown in the floating orb:
+  Claudive (the default) or one of the 64 heroes of the Amaze game.
+- Style: 2D or 3D. Claudive in 2D is the usual orange mark; Claudive in 3D is
+  a glossy ball with raised chevrons, lit like the heroes.
+- Facing (3D only): a slider from Left through Front to Right, in five steps.
+  Front is the default. Each 3D avatar was drawn at all five angles.
+- Floating animation (off by default): the avatar floats a few pixels up and
+  down. The status ring around it stays still.
+- The heroes come from Amaze, a game by the same author. Their pictures were
+  drawn by the game's own 2D and 3D code and saved into
+  src/Claudive.App/Avatars (160 x 160 PNG, built into the app; 2D once, 3D at
+  five angles), so every copy of Claudive has all of them.
+
+## For everyone
+
+Every feature and every avatar is open to every user. Nothing is locked
+behind a plan, a key or a setting. Each person uses Claudive with their own
+Claude sign-in on their own PC.
+
+## Screenshot size
+
+- Settings > Claude > Screenshot size: Small (faster, 960 px), Default
+  (balanced, 1280 px) or Large (slower, 1600 px), measured on the longest edge.

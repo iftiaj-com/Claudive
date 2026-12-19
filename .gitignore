@@ -1,0 +1,13 @@
+bin/
+obj/
+publish/
+*.user
+.vs/
+models/
+
+# Test results, logs and editor folders
+TestResults/
+*.trx
+*.log
+.idea/
+.vscode/
