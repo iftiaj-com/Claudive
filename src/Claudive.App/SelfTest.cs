@@ -47,7 +47,9 @@ public static partial class SelfTest
             SttEngine = "windows",
         };
 
-        var host = new AppHost(settings, withTray: false, withHooks: false);
+        var testCamera = new TestCardCamera();
+        SettingsWindow.CameraList = () => Task.FromResult(new List<(string Id, string Name)> { ("test-card", "Test card camera") });
+        var host = new AppHost(settings, withTray: false, withHooks: false, testCamera);
         var confirmsAsked = new List<string>();
         bool confirmAnswer = true;
         host.AutoConfirm = q => { lock (confirmsAsked) confirmsAsked.Add(q); return confirmAnswer; };
@@ -119,7 +121,7 @@ public static partial class SelfTest
 
             var list = await Rpc("tools/list");
             var names = list?["result"]?["tools"]?.AsArray().Select(t => (string?)t?["name"]).ToList() ?? [];
-            string[] expected = ["look", "act", "open", "wait", "watch", "windows", "clipboard", "annotate", "say", "confirm", "task"];
+            string[] expected = ["look", "act", "open", "wait", "watch", "windows", "clipboard", "annotate", "say", "confirm", "task", "camera"];
             Add("all tools are listed", expected.All(names.Contains), string.Join(",", names));
 
             // ---- eyes
@@ -709,6 +711,57 @@ public static partial class SelfTest
                 await Snap("ui-mic-menu.jpg", Around(host.Bar, 0, 260)); shots.Add("mic");
                 host.Bar.LastMenu!.IsOpen = false;
 
+                // ---- the camera: Claudive's own window, with a stand-in camera (never the real webcam)
+                {
+                    var hub = host.Orchestrator.Camera;
+                    var offTool = await Tool("camera", "{}");
+                    await host.CameraCommandAsync("open");
+                    var cw = Stopwatch.StartNew();
+                    while (cw.ElapsedMilliseconds < 4000 && !(host.CameraWindowForTest?.IsVisible == true && testCamera.Latest != null)) await Task.Delay(50);
+                    await Task.Delay(400);
+                    var camWin = host.CameraWindowForTest;
+                    bool shown = camWin?.IsVisible == true;
+                    GetWindowDisplayAffinity(camWin?.Handle ?? 0, out uint affinity);
+                    string barOn = host.Bar.CameraText.Text;
+                    if (camWin != null)
+                    {
+                        camWin.AllowCaptureForTest(true);
+                        await Task.Delay(150);
+                        await Snap("ui-camera-window.jpg", Around(camWin, 0, 0));
+                        camWin.AllowCaptureForTest(false);
+                    }
+                    await Snap("ui-camera-bar.jpg", Around(host.Bar, 0, 0));
+                    host.Bar.CameraButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    await Task.Delay(300);
+                    await Snap("ui-camera-menu.jpg", Around(host.Bar, 0, 200));
+                    var camMenu = host.Bar.LastMenu?.Items.OfType<System.Windows.Controls.MenuItem>().Select(m => m.Header as string).ToList() ?? [];
+                    host.Bar.LastMenu!.IsOpen = false;
+                    await host.CameraCommandAsync("hide");
+                    await Task.Delay(200);
+                    bool camHidden = camWin?.IsVisible == false && hub.IsOn && host.Bar.CameraText.Text == "On (hidden)";
+                    await host.CameraCommandAsync("show");
+                    await Task.Delay(200);
+                    bool back = camWin?.IsVisible == true;
+                    await host.CameraCommandAsync("keep");
+                    await Task.Delay(200);
+                    bool kept = hub.Mode == Claudive.Core.Camera.CameraMode.KeptOn && host.Bar.CameraText.Text == "Kept on" && hub.SecondsLeft == null;
+                    var onTool = await Tool("camera", "{}");
+                    await host.CameraCommandAsync("off");
+                    await Task.Delay(200);
+                    bool off = !hub.IsOn && camWin?.IsVisible == false && host.Bar.CameraText.Text == "Off";
+                    // A stop also turns the camera off.
+                    await host.CameraCommandAsync("open");
+                    await host.Orchestrator.StopAsync();
+                    await Task.Delay(300);
+                    bool stopOff = !hub.IsOn;
+                    Add("camera: window opens, is kept out of screenshots, hides, shows, stays on, and turns off (also on stop)",
+                        shown && affinity == 0x11 && barOn == "On" && camHidden && back && kept && off && stopOff && camMenu.Count == 4,
+                        $"shown {shown}, out of screenshots {affinity == 0x11}, bar \"{barOn}\", menu [{string.Join(" | ", camMenu)}], hidden {camHidden}, back {back}, kept {kept}, off {off}, stop turns off {stopOff}");
+                    Add("camera tool: refused while off, a picture while on",
+                        offTool.IsError && offTool.Text.Contains("The camera is off") && !onTool.IsError && onTool.Image is { Length: > 1000 },
+                        $"off: {FirstLines(offTool.Text, 1)} | on: {(onTool.Image?.Length ?? 0) / 1024} KB");
+                }
+
                 host.Collapse();
                 await Task.Delay(300);
                 host.Orb.ShowMenu();
@@ -964,6 +1017,17 @@ public static partial class SelfTest
                     bool usageRows = Shows("Plan use") && FindAll<System.Windows.Controls.TextBlock>(sw).Any(t => t.Text == "5-hour 42% \u00B7 weekly 23%")
                                      && Shows("Tell me at") && Shows("Pause and ask at") && Shows("Daily token budget");
                     Add("brain page: Usage group shows the plan's use and the levels", usageRows, $"rows {usageRows}");
+
+                    var camTitle = FindAll<System.Windows.Controls.TextBlock>(sw).FirstOrDefault(t => t.Text == "Camera" && t.FontWeight == FontWeights.SemiBold);
+                    if (camTitle != null && brainScroll != null)
+                        brainScroll.ScrollToVerticalOffset(camTitle.TransformToAncestor(brainScroll).Transform(new Point(0, 0)).Y + brainScroll.VerticalOffset - 10);
+                    await Task.Delay(400);
+                    sw.UpdateLayout();
+                    await Task.Delay(600);
+                    await Snap("ui-settings-camera.jpg", Frame(sw));
+                    var camCombo = FindAll<System.Windows.Controls.ComboBox>(sw).FirstOrDefault(c => System.Windows.Automation.AutomationProperties.GetName(c) == "Camera");
+                    bool camRows = Shows("Turn off after") && Shows("Picture size") && Shows("Mirror view") && camCombo?.Items.Contains("Test card camera") == true;
+                    Add("brain page: Camera group lists the cameras and its options", camRows, $"rows {camRows}, cameras [{string.Join(", ", camCombo?.Items.Cast<object>() ?? [])}]");
                     brainScroll?.ScrollToTop();
 
                     // ---- the countdown itself: it goes ahead when the time runs out, and Cancel stops it
@@ -1129,12 +1193,64 @@ public static partial class SelfTest
     /// with the mouse like a user and never asks for the next step. Claudive must notice the
     /// progress and give the next steps on its own. The Paint window is closed at the end.
     /// </summary>
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetWindowDisplayAffinity(nint hWnd, out uint affinity);
+
+    /// <summary>
+    /// The real webcam, for a few seconds: does it start, how big and how fast are its frames, and
+    /// is the picture not black. Only numbers are written (camera-check.json); no picture is kept.
+    /// </summary>
+    public static async Task<int> RunCameraCheckAsync(string outDir)
+    {
+        Directory.CreateDirectory(outDir);
+        var report = new JsonObject();
+        var cams = await WinCamera.ListAsync();
+        report["cameras"] = new JsonArray(cams.Select(c => (JsonNode)c.Name).ToArray());
+        var cam = new WinCamera();
+        int frames = 0;
+        cam.FrameArrived += () => Interlocked.Increment(ref frames);
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            await cam.StartAsync(null, CancellationToken.None);
+            report["startMs"] = clock.ElapsedMilliseconds;
+            while (cam.Latest == null && clock.ElapsedMilliseconds < 8000) await Task.Delay(20);
+            report["firstFrameMs"] = clock.ElapsedMilliseconds;
+            int before = frames;
+            var window = Stopwatch.StartNew();
+            await Task.Delay(3000);
+            report["framesPerSecond"] = Math.Round((frames - before) / window.Elapsed.TotalSeconds, 1);
+            if (cam.Latest is { } f)
+            {
+                double sum = 0, sq = 0;
+                int n = 0;
+                for (int i = 0; i < f.Bgra.Length; i += 4 * 97)
+                {
+                    double l = 0.114 * f.Bgra[i] + 0.587 * f.Bgra[i + 1] + 0.299 * f.Bgra[i + 2];
+                    sum += l; sq += l * l; n++;
+                }
+                double mean = sum / n;
+                report["size"] = $"{f.Width}x{f.Height}";
+                report["meanBrightness"] = Math.Round(mean, 1);
+                report["brightnessSpread"] = Math.Round(Math.Sqrt(Math.Max(0, sq / n - mean * mean)), 1);
+                var jpeg = Claudive.Core.Camera.CameraHub.ToJpeg(f, 768, mirror: false);
+                report["jpegKB"] = jpeg.Length / 1024;
+            }
+            report["outcome"] = cam.Latest != null ? "frames received" : "no frames";
+        }
+        catch (Claudive.Core.Camera.CameraException ex) { report["outcome"] = "could not start: " + ex.Message; }
+        finally { await cam.StopAsync(); }
+        report["stoppedLatestIsNull"] = cam.Latest == null;
+        File.WriteAllText(Path.Combine(outDir, "camera-check.json"), report.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        return (string?)report["outcome"] == "frames received" ? 0 : 1;
+    }
+
     public static async Task<int> RunTeachLiveAsync(string outDir)
     {
         Directory.CreateDirectory(outDir);
         Environment.SetEnvironmentVariable("CLAUDIVE_DATA_DIR", Path.Combine(outDir, "data"));
         var settings = new AppSettings { VoiceMode = "off", ConfirmTimeoutSeconds = 5, WorkMode = "teach", ShowToasts = true };
-        var host = new AppHost(settings, withTray: false, withHooks: true);
+        var host = new AppHost(settings, withTray: false, withHooks: true, new TestCardCamera());
         var clock = Stopwatch.StartNew();
         var lines = new List<string>();
         void Note(string line) { lock (lines) lines.Add($"{clock.Elapsed.TotalSeconds,6:0.0}s  {line}"); }
@@ -1260,7 +1376,7 @@ public static partial class SelfTest
         var settings = new AppSettings { VoiceMode = "off", ConfirmTimeoutSeconds = 5 };
         if (model != null) settings.Model = model;
         if (refresh) settings.FollowUpSeconds = 5;
-        var host = new AppHost(settings, withTray: false, withHooks: true);
+        var host = new AppHost(settings, withTray: false, withHooks: true, new TestCardCamera());
         var clock = Stopwatch.StartNew();
         var lines = new List<string>();
         void Note(string line) { lock (lines) lines.Add($"{clock.Elapsed.TotalSeconds,6:0.0}s  {line}"); }

@@ -28,6 +28,10 @@ public partial class CommandBar : Window
     public event Action? ResumeRequested;
     public event Action<string>? WorkModeChosen;
     public event Action<string>? VoiceModeChosen;
+    /// <summary>open | keep | hide | show | off</summary>
+    public event Action<string>? CameraChosen;
+    private Claudive.Core.Camera.CameraMode _cameraMode;
+    private bool _cameraShown;
     public event Action<string>? ModelChosen;
     public event Action<string>? EffortChosen;
     public event Action? CollapseRequested;
@@ -330,6 +334,31 @@ public partial class CommandBar : Window
         menu.Items.Add(new Separator());
         menu.Items.Add(Item("Voice off", _settings.VoiceMode == "off", () => VoiceModeChosen?.Invoke("off")));
         OpenMenu(MicButton, menu);
+    }
+
+    private void CameraButton_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu();
+        bool on = _cameraMode != Claudive.Core.Camera.CameraMode.Off;
+        menu.Items.Add(Item("Open camera (turns off when unused)", _cameraMode == Claudive.Core.Camera.CameraMode.Open, () => CameraChosen?.Invoke("open")));
+        menu.Items.Add(Item("Keep camera on", _cameraMode == Claudive.Core.Camera.CameraMode.KeptOn, () => CameraChosen?.Invoke("keep")));
+        if (on) menu.Items.Add(Item(_cameraShown ? "Hide camera window" : "Show camera window", false, () => CameraChosen?.Invoke(_cameraShown ? "hide" : "show")));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("Turn off camera", !on, () => CameraChosen?.Invoke("off")));
+        OpenMenu(CameraButton, menu);
+    }
+
+    /// <summary>The camera button: a slash and "Off" when off, the accent color when on.</summary>
+    public void SetCamera(Claudive.Core.Camera.CameraMode mode, bool shown)
+    {
+        _cameraMode = mode;
+        _cameraShown = shown;
+        bool on = mode != Claudive.Core.Camera.CameraMode.Off;
+        CameraSlash.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+        CameraGlyph.Foreground = on ? (Brush)FindResource("Accent") : (Brush)FindResource("Ink");
+        CameraText.Text = !on ? "Off" : mode == Claudive.Core.Camera.CameraMode.KeptOn ? "Kept on" : "On";
+        if (on && !shown) CameraText.Text += " (hidden)";
+        CameraButton.ToolTip = on ? "Camera is on. Click for options." : "Camera: let Claude see what you hold up";
     }
 
     private void MenuButton_Click(object sender, RoutedEventArgs e)

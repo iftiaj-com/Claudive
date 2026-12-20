@@ -34,8 +34,11 @@ public sealed class Orchestrator : IAsyncDisposable
     /// <summary>About you and Custom Instructions. Read again for each new conversation.</summary>
     public Claudive.Core.Memory.PersonalInfo Personal { get; set; }
     private bool _freshSession;
+    private string _lastRequest = "";
     /// <summary>The plan's 5-hour and weekly use, as the claude program last reported it.</summary>
     public PlanUsage Plan { get; } = new(AppPaths.PlanUsageFile);
+    /// <summary>Claudive's own camera. Its source is set by the app (the webcam) or a test.</summary>
+    public Claudive.Core.Camera.CameraHub Camera { get; }
     private string? _forcedTaskId;
     public ActionLog Log { get; }
 
@@ -102,8 +105,12 @@ public sealed class Orchestrator : IAsyncDisposable
         Personal = Claudive.Core.Memory.PersonalInfo.Load();
         Log = new ActionLog();
         _ui = new ConfirmingUi(ui, this);
+        Camera = new Claudive.Core.Camera.CameraHub(settings, new Claudive.Core.Camera.NoCamera());
+        Camera.Activity += line => Log.Write(line);
         Tools = new PcTools(settings, Input, Uia, Windows, Gate, _ui, Tasks, Log)
         {
+            Camera = Camera,
+            UserRequest = () => _lastRequest,
             StopToken = () => _stopCts.Token,
             HoldReason = () => _hold,
         };
@@ -403,6 +410,7 @@ public sealed class Orchestrator : IAsyncDisposable
         text = (text ?? "").Trim();
         if (text.Length == 0) return;
         Emit("user", text);
+        _lastRequest = text;
 
         await _submitLock.WaitAsync().ConfigureAwait(false);
         try
@@ -554,8 +562,19 @@ public sealed class Orchestrator : IAsyncDisposable
                 catch (Exception ex) { Log.Write("observe failed: " + ex.Message); }
             }
 
-            Log.Write($"request ({Settings.WorkMode}, {text.Length} chars)");
-            await _session!.SendUserAsync(ComposeRequest(text, view), view?.Jpeg).ConfigureAwait(false);
+            // A request about what the camera sees gets one camera picture as well.
+            byte[]? cameraJpeg = null;
+            string composed = ComposeRequest(text, view);
+            if (Claudive.Core.Camera.CameraIntent.WantsSight(text, Camera.IsOn))
+            {
+                try { cameraJpeg = await Camera.PictureAsync(openIfOff: true).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { Log.Write("camera picture failed: " + ex.Message); }
+                composed += cameraJpeg != null
+                    ? $"\n\n[camera picture attached as the {(view?.Jpeg != null ? "second" : "only")} image: what the user's webcam sees now. Answer about it; the screen is the other image.]"
+                    : $"\n\n[the user asked about the camera, but no picture could be taken: {Camera.Problem ?? "the camera did not start"}. Say so in one sentence.]";
+            }
+            Log.Write($"request ({Settings.WorkMode}, {text.Length} chars{(cameraJpeg != null ? ", camera picture" : "")})");
+            await _session!.SendUserAsync(composed, view?.Jpeg, cameraJpeg).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -575,6 +594,7 @@ public sealed class Orchestrator : IAsyncDisposable
         sb.Append("[mode: ").Append(Settings.WorkMode).Append("]\n").Append(text);
         var names = Tasks.Enabled().Select(t => t.Name).ToList();
         if (names.Count > 0) sb.Append("\n\n[saved tasks: ").Append(string.Join(", ", names)).Append(']');
+        if (Camera.IsOn) sb.Append("\n\n[camera: on").Append(Camera.Mode == Claudive.Core.Camera.CameraMode.KeptOn ? ", kept on" : "").Append(". The camera tool gives a fresh picture.]");
         if (_freshSession)
         {
             // A new conversation starts with who the user is, their standing instructions and the story so far.
@@ -709,6 +729,7 @@ public sealed class Orchestrator : IAsyncDisposable
     {
         bool hadWork = _turnActive || _hold != null || _watching || Tools.BackgroundWatching;
         _hold = null;
+        _ = Camera.TurnOffAsync("off: stop was pressed");
         StopWatching();
         Tools.StopBackgroundWatch();
         _quietCheck = false;

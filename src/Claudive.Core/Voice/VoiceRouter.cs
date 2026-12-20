@@ -175,6 +175,15 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
         }
         Add("drawings", "clear the drawings", "clear drawings", "clear the drawing", "remove the drawings", "remove the drawing", "erase the drawings",
             "clear the marks", "remove the marks", "clear your drawings", "clear the annotations", "remove the annotations", "clear the screen drawings", "hide the drawings");
+        // Camera: Claudive's own floating camera window.
+        foreach (var c in new[] { "camera", "the camera", "webcam", "the webcam", "my camera", "your camera", "cam" })
+        {
+            Add("camera:open", $"open {c}", $"turn on {c}", $"turn {c} on", $"start {c}", $"switch on {c}", $"{c} on", $"show me {c}");
+            Add("camera:keep", $"keep {c} on", $"leave {c} on", $"keep {c} open", $"{c} always on", $"keep {c} running", $"continuous {c}");
+            Add("camera:hide", $"hide {c}", $"hide {c} window", $"minimize {c}");
+            Add("camera:show", $"show {c}", $"show {c} window", $"bring back {c}");
+            Add("camera:off", $"turn off {c}", $"turn {c} off", $"{c} off", $"close {c}", $"stop {c}", $"switch off {c}", $"shut {c}", $"shut off {c}");
+        }
         Add("newsession", "new session", "start a new session", "fresh session", "start fresh", "start over");
         Add("pin", "pin it", "pin the bar", "always on top", "keep on top");
         Add("unpin", "unpin", "unpin it", "unpin the bar", "not on top");
@@ -208,8 +217,45 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
     public void EndDictation() => _dictating = false;
 
     /// <summary>The Claudive command a typed or spoken line asks for, or null (for text typed in the bar).</summary>
-    public static string? AppCommandFor(string text) =>
-        AppCommands.TryGetValue(WithoutPlease(Normalize(text)), out var key) ? key : null;
+    public static string? AppCommandFor(string text) => Lookup(WithoutPlease(Normalize(text)));
+
+    /// <summary>
+    /// A command for Claudive in what was said, in plain everyday wording: "Perfect, close the
+    /// camera", "can you turn the webcam off please", "ok hide the camera window". Words around the
+    /// command (thanks, ok, can you, please, now) are let go; the command itself must be all that is left.
+    /// </summary>
+    public static string? Lookup(string norm)
+    {
+        if (norm.Length == 0) return null;
+        if (AppCommands.TryGetValue(norm, out var key)) return key;
+        string core = CoreOf(norm);
+        if (core != norm && AppCommands.TryGetValue(core, out key)) return key;
+        return Claudive.Core.Camera.CameraIntent.CommandFor(core);
+    }
+
+    private static readonly string[] LeadingSoft =
+    [
+        "perfect", "per fact", "great", "good", "nice", "cool", "awesome", "thanks", "thank you", "ok", "okay", "alright", "all right",
+        "right", "yes", "yeah", "yep", "now", "so", "and", "then", "also", "hey", "claude", "please", "just", "go ahead and",
+        "can you", "could you", "would you", "will you", "can you please", "could you please", "i want you to", "i'd like you to", "let's", "lets",
+    ];
+    private static readonly string[] TrailingSoft = ["please", "now", "right now", "for me", "thanks", "thank you", "thank you so much", "again"];
+
+    /// <summary>The command part of a normalized line, without polite or filler words around it.</summary>
+    public static string CoreOf(string norm)
+    {
+        string s = " " + norm + " ";
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (var w in LeadingSoft.OrderByDescending(x => x.Length))
+                if (s.StartsWith(" " + w + " ", StringComparison.Ordinal) && s.Length > w.Length + 3) { s = s[(w.Length + 1)..]; changed = true; }
+            foreach (var w in TrailingSoft.OrderByDescending(x => x.Length))
+                if (s.EndsWith(" " + w + " ", StringComparison.Ordinal) && s.Length > w.Length + 3) { s = s[..^(w.Length + 1)]; changed = true; }
+        }
+        return s.Trim();
+    }
 
     private static string WithoutPlease(string norm)
     {
@@ -290,7 +336,7 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
                 _dictationLast = _now();
                 return new(VoiceActionKind.DictationStart);
             }
-            if (AppCommands.TryGetValue(said, out var key))
+            if (Lookup(said) is { } key)
             {
                 if (mode == "wake") OpenFollowUp();
                 return new(VoiceActionKind.AppCommand, key);

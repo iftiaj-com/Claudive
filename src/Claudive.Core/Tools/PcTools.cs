@@ -128,6 +128,13 @@ public sealed class PcTools(
             }}
             """), LookAsync));
 
+        server.Register(new McpTool("camera",
+            "Claudive's own camera and its floating camera window (part of Claudive, not a separate app; the windows tool cannot see it). " +
+            "look: a fresh picture from the webcam (camera must be on). off: turn the camera off and close its window. hide / show: hide or show the window, the camera stays on. " +
+            "on / keep_on: turn it on (keep_on stays on until turned off); allowed only when the user's own request asks for the camera. " +
+            "When the user asks to close, stop, hide or open the camera or its window, do it with this tool at once, then say in a few words what you did.",
+            Schema("""{"type":"object","properties":{"action":{"type":"string","enum":["look","off","hide","show","on","keep_on"],"description":"Default look."}}}"""), CameraAsync));
+
         server.Register(new McpTool("act",
             "Run mouse and keyboard steps in order, then return a fresh screenshot once the screen has settled. Put every step you are sure of into one call. " +
             "Steps: {\"do\":\"click\",\"el\":\"e3\"} or {\"do\":\"click\",\"x\":100,\"y\":200,\"button\":\"left|right|middle\",\"count\":1,\"mods\":\"ctrl\"}; " +
@@ -370,6 +377,52 @@ public sealed class PcTools(
         }
 
         return new Observation(sb.ToString(), jpeg, frame, fg.Handle);
+    }
+
+    /// <summary>Claudive's camera (Settings > Brain > Camera). Null in tests without one.</summary>
+    public Claudive.Core.Camera.CameraHub? Camera { get; init; }
+
+    /// <summary>The user's request being worked on, so the camera turns on only when they asked for it.</summary>
+    public Func<string>? UserRequest { get; init; }
+
+    private static readonly System.Text.RegularExpressions.Regex CameraWords =
+        new(@"\b(camera|cam|webcam|web cam|camra|camara|see me|look at me|holding|in my hands?|show you)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    private async Task<ToolResult> CameraAsync(JsonObject args, CancellationToken ct)
+    {
+        if (Camera == null) return ToolResult.Error("This copy of Claudive has no camera.");
+        string action = JsonUtil.Str(args["action"]) ?? "look";
+        var hub = Camera;
+        switch (action)
+        {
+            case "off":
+                if (!hub.IsOn) return ToolResult.Text("The camera was already off.");
+                await hub.TurnOffAsync("turned off by Claude").ConfigureAwait(false);
+                Activity?.Invoke("camera off");
+                return ToolResult.Text("The camera is off and its window is closed.");
+            case "hide":
+            case "show":
+                if (!hub.IsOn) return ToolResult.Text("The camera is off, so there is no window to " + action + ".");
+                hub.SetWindow(action == "show");
+                Activity?.Invoke("camera window " + (action == "show" ? "shown" : "hidden"));
+                return ToolResult.Text(action == "show" ? "The camera window is shown." : "The camera window is hidden; the camera is still on.");
+            case "on":
+            case "keep_on":
+                if (!CameraWords.IsMatch(UserRequest?.Invoke() ?? ""))
+                    return ToolResult.Error("The camera turns on only when the user asks for it in this request. Ask them first.");
+                if (!await hub.OpenAsync(keepOn: action == "keep_on", ct).ConfigureAwait(false))
+                    return ToolResult.Error(hub.Problem ?? "The camera did not start.");
+                Activity?.Invoke(action == "keep_on" ? "camera on, kept on" : "camera on");
+                return ToolResult.Text(action == "keep_on" ? "The camera is on and stays on until it is turned off."
+                                                           : $"The camera is on. It turns off after {settings.CameraOffSeconds} s unused.");
+        }
+        if (!hub.IsOn)
+            return ToolResult.Error("The camera is off. If the user asked you to look at something they hold, turn it on with action on.");
+        var cam = hub;
+        var jpeg = await cam.PictureAsync(openIfOff: false, ct).ConfigureAwait(false);
+        if (jpeg == null) return ToolResult.Error(cam.Problem ?? "The camera sent no picture.");
+        Activity?.Invoke("camera picture");
+        return ToolResult.Text("The user's webcam, now. This is the real view, not mirrored.").AddJpeg(jpeg);
     }
 
     private Task<ToolResult> LookAsync(JsonObject args, CancellationToken ct)

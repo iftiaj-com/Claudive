@@ -59,6 +59,7 @@ public class QuickCommandTests
     [InlineData("close whatsapp", "whatsapp")] [InlineData("Close the WhatsApp window", "whatsapp")] [InlineData("close the folder", "folder")]
     [InlineData("close the browser", "browser")] [InlineData("close settings", "settings")] [InlineData("close the settings window", "settings")]
     [InlineData("close the file explorer window", "file explorer")] [InlineData("close claud", "claud")]
+    [InlineData("Close chrome browser", "chrome")] [InlineData("Perfect, close the Chrome browser.", "chrome")] [InlineData("okay thanks, close whatsapp", "whatsapp")]
     public void Close_a_named_window(string said, string target)
     {
         var c = QuickCommands.Parse(said);

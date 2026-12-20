@@ -123,6 +123,15 @@
                             <TextBlock x:Name="MicText" Text="Hold F9" Margin="6,0,0,0" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
+                    <Button x:Name="CameraButton" Style="{StaticResource Flat}" Click="CameraButton_Click" ToolTip="Camera: let Claude see what you hold up" Margin="2,0,0,0">
+                        <StackPanel Orientation="Horizontal">
+                            <Grid VerticalAlignment="Center">
+                                <TextBlock x:Name="CameraGlyph" Text="&#xE714;" FontFamily="{StaticResource Icons}" FontSize="15" VerticalAlignment="Center"/>
+                                <Line x:Name="CameraSlash" X1="1" Y1="15" X2="16" Y2="1" Stroke="{StaticResource Muted}" StrokeThickness="1.6" IsHitTestVisible="False"/>
+                            </Grid>
+                            <TextBlock x:Name="CameraText" Text="Off" Margin="6,0,0,0" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
                     <Button x:Name="CollapseButton" Style="{StaticResource Icon}" Content="&#xE73F;" Click="CollapseButton_Click" ToolTip="Shrink to the small floating orb"/>
                     <Button x:Name="PinButton" Style="{StaticResource Icon}" Content="&#xE840;" Click="PinButton_Click" ToolTip="Always on top"/>
                     <Button x:Name="LogButton" Style="{StaticResource Icon}" Content="&#xE70D;" Click="LogButton_Click" ToolTip="Show or hide the activity list"/>

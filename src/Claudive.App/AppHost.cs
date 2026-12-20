@@ -40,7 +40,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
     private bool _wasBusy;
     private bool _dictationShown;
 
-    public AppHost(AppSettings settings, bool withTray = true, bool withHooks = true)
+    public AppHost(AppSettings settings, bool withTray = true, bool withHooks = true, Claudive.Core.Camera.ICameraSource? camera = null)
     {
         Settings = settings;
         _ui = Dispatcher.CurrentDispatcher;
@@ -60,7 +60,9 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         };
         ApplyVoice();
 
+        Orchestrator.Camera.Source = camera ?? new WinCamera();
         WireOrchestrator();
+        WireCamera();
         WireBar();
         WireVoice();
         WireOrb();
@@ -69,7 +71,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         {
             _hooks = new InputHooks();
             _hooks.UserActivity += () => Orchestrator.UserTookOver();
-            _hooks.DoubleEscape += () => { if (Orchestrator.IsBusy || Orchestrator.IsWatching || Orchestrator.State == AgentState.Paused) Stop(); };
+            _hooks.DoubleEscape += () => { if (Orchestrator.IsBusy || Orchestrator.IsWatching || Orchestrator.State == AgentState.Paused || Orchestrator.Camera.IsOn) Stop(); };
             _hooks.Escape += () => OnUi(() => { if (Confirm.CountingDown) AnswerQuestion(false, "pressed Esc"); });
             _hooks.PushToTalk += down => Voice.SetPushToTalk(down);
             _hooks.PushToTalkCancelled += () => Voice.CancelPushToTalk();
@@ -170,7 +172,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
             }
             // "Close the message" and Claudive's other own commands, typed like spoken.
             // Typed: closing the message, caption size and color, and clearing drawings act here at once.
-            if (Claudive.Core.Voice.VoiceRouter.AppCommandFor(text) is { } typedKey && (typedKey == "toast:close" || typedKey == "drawings" || typedKey.StartsWith("caption:"))) { RunAppCommand(typedKey); return; }
+            if (Claudive.Core.Voice.VoiceRouter.AppCommandFor(text) is { } typedKey && (typedKey == "toast:close" || typedKey == "drawings" || typedKey.StartsWith("caption:") || typedKey.StartsWith("camera:"))) { RunAppCommand(typedKey); return; }
 
             // "Stop", "that's enough", "keep going": typed while Claude works, they act at once like spoken ones.
             bool paused = Orchestrator.State == AgentState.Paused;
@@ -365,6 +367,9 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
             case "settings":
                 OpenSettings();
                 break;
+            case "camera":
+                _ = CameraCommandAsync(arg);
+                break;
             case "toast":
                 bool was = Toast.Shown != null;
                 Toast.Dismiss();
@@ -435,6 +440,69 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
     {
         _speaker.Silence();
         _ = Orchestrator.StopAsync();
+    }
+
+    // ------------------------------------------------------------ camera
+
+    private CameraWindow? _cameraWindow;
+    /// <summary>The camera window, for the self-test.</summary>
+    internal CameraWindow? CameraWindowForTest => _cameraWindow;
+
+    private void WireCamera()
+    {
+        var hub = Orchestrator.Camera;
+        hub.Changed += () => OnUi(ShowCameraState);
+        hub.Source.FrameArrived += () => _cameraWindow?.OnFrame(hub.Source);
+        Bar.CameraChosen += key => _ = CameraCommandAsync(key);
+    }
+
+    /// <summary>Open, keep, hide, show or off: from the bar, a phrase, or the window's buttons.</summary>
+    internal async Task CameraCommandAsync(string key)
+    {
+        var hub = Orchestrator.Camera;
+        switch (key)
+        {
+            case "open":
+            case "keep":
+                if (key == "open" && hub.Mode == Claudive.Core.Camera.CameraMode.KeptOn) { hub.LetTurnOff(); OnUi(() => Note($"The camera turns off after {Settings.CameraOffSeconds} s unused now.")); return; }
+                bool ok = await hub.OpenAsync(keepOn: key == "keep");
+                OnUi(() => Note(ok ? key == "keep" ? "Camera on. It stays on until you say “turn off the camera”."
+                                                   : $"Camera on. It turns off after {Settings.CameraOffSeconds} s unused. Say “keep the camera on” to keep it."
+                                   : hub.Problem ?? "The camera did not start."));
+                break;
+            case "hide":
+            case "show":
+                if (!hub.IsOn && key == "show") { await CameraCommandAsync("open"); return; }
+                if (!hub.IsOn) { OnUi(() => Note("The camera is already off.")); return; }
+                hub.SetWindow(key == "show");
+                OnUi(() => Note(key == "show" ? "Camera window shown." : "Camera window hidden. The camera is still on."));
+                break;
+            case "off":
+                bool was = hub.IsOn;
+                await hub.TurnOffAsync();
+                OnUi(() => Note(was ? "Camera off." : "The camera is already off."));
+                break;
+        }
+    }
+
+    private void ShowCameraState()
+    {
+        var hub = Orchestrator.Camera;
+        Bar.SetCamera(hub.Mode, hub.WindowShown);
+        if (!hub.IsOn)
+        {
+            if (_cameraWindow != null) { _cameraWindow.Hide(); _cameraWindow.Reset(); }
+            return;
+        }
+        if (_cameraWindow == null)
+        {
+            _cameraWindow = new CameraWindow(Settings);
+            _cameraWindow.HideClicked += () => _ = CameraCommandAsync("hide");
+            _cameraWindow.CloseClicked += () => _ = CameraCommandAsync("off");
+        }
+        _cameraWindow.SetState(hub.Mode, hub.SecondsLeft, hub.Problem);
+        if (hub.WindowShown && !_cameraWindow.IsVisible) { _cameraWindow.Show(); _cameraWindow.OnFrame(hub.Source); }
+        else if (!hub.WindowShown && _cameraWindow.IsVisible) _cameraWindow.Hide();
     }
 
     private void TrySave()
@@ -646,6 +714,8 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _foregroundTimer.Stop();
+        try { await Orchestrator.Camera.TurnOffAsync("off: Claudive closed"); } catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        Orchestrator.Camera.Dispose();
         _hooks?.Dispose();
         _tray?.Dispose();
         Voice.Dispose();

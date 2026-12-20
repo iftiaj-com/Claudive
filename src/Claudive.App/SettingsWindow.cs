@@ -154,6 +154,7 @@ public sealed partial class SettingsWindow : Window
             i => _s.SetActionSpeed(AppSettings.ActionSpeeds[i].Id));
 
         UsageGroup();
+        CameraGroup();
         CustomInstructions();
 
         Group("Teach mode");

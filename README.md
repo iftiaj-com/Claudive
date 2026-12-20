@@ -28,7 +28,7 @@ Claude login. It never reads or copies the stored sign-in.
 
 ## Requirements
 
-- Windows 10 or 11, x64
+- Windows 10 version 2004 (build 19041) or later, or Windows 11, x64
 - .NET 10 Desktop Runtime (to run) or the .NET 10 SDK (to build)
 - Claude Code CLI (the `claude` program) installed.
 
@@ -208,6 +208,10 @@ In push-to-talk mode the microphone is opened only while the key is held.
   buy, install, other); anything else asks.
 - **After a pause** (Settings > Safety): wait for "continue" (the default), or
   resume once the mouse and keyboard rest for 3 seconds.
+
+- Closing is not asked about: "close the window", "close the browser" or
+  "close Chrome" is done at once, even with several tabs open. If the app
+  itself asks to save changes, Claude tells you and lets you choose.
 
 - Claude is asked to confirm, and Claudive also checks on its own, before a
   click on a button such as Send, Post, Submit, Delete, Buy or Install. The
@@ -606,3 +610,36 @@ file a day. No pictures or sound are kept.
   Date, Time and Action columns. Text that starts like a spreadsheet formula gets a leading `'` so
   Excel shows it as text. The log and the CSV are plain text, not encrypted.
 - **Open log folder** opens the folder in File Explorer.
+
+## Camera
+
+Claudive has its own floating camera window, so the Windows Camera app is not needed.
+
+| Say (or type) | What happens |
+|---|---|
+| "What am I holding?", "Look at this, I'm holding…", "Can you see me?" | The camera opens if it is off. After about a second for light and focus, one still picture goes to Claude with the request. |
+| "Open the camera" / "Turn on the webcam" | The window opens. The camera turns off after 1 minute unused (Settings: 30 s, 1 min, 5 min). |
+| "Keep the camera on" | The camera stays on until it is turned off. |
+| "Hide the camera" / "Show the camera" | The window hides or comes back; the camera stays on. |
+| "Turn off the camera" / "Close the camera" | The camera stops. |
+
+- The camera button next to the mic offers the same choices. It shows Off, On or Kept on.
+- While the camera is on, short questions like "what is this?" go to the camera. With it off,
+  they are about the screen.
+- Everyday wording works: "Perfect, close the camera", "can you turn the webcam off please" and
+  "okay, hide the camera window" are done at once, with no Claude step. Longer requests go to
+  Claude, which runs the camera through its `camera` tool (look, off, hide, show, on, keep on).
+- Claude gets still pictures, never video: the `claude` program takes pictures, not a stream.
+  Claude can turn the camera on only when your own request asks for the camera, for you to be
+  seen, or for what you hold.
+- The window is always kept out of screenshots, so it never shows in the screen pictures. It
+  shows a mirror view by default; Claude gets the real view.
+- Pictures stay in memory only. The log notes "camera: picture sent" and the size, nothing more.
+- Stop, Esc twice and closing Claudive turn the camera off.
+- Settings > Brain > Camera: which camera, turn-off time, picture size (Small 512, Medium 768,
+  Large 1024 px wide) and mirror view. Anthropic's vision guide gives about width × height ÷ 750
+  tokens a picture, so Medium is about 440 to 590 tokens.
+- It uses Windows' own camera support (`Windows.Media.Capture`), so the app now targets Windows 10
+  version 2004 (build 19041) or later. That adds `Microsoft.Windows.SDK.NET.dll` (about 25 MB).
+- If Windows blocks it, turn on Settings > Privacy & security > Camera > Let desktop apps access
+  your camera.

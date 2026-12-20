@@ -185,6 +185,22 @@ public sealed class AppSettings
     /// <summary>Before a new request, ask to go on when the plan's use is at this percent. 0 is off.</summary>
     public int UsageAskAt { get; set; }
     public static readonly int[] UsageAskChoices = [0, 80, 90, 95];
+    // Camera
+    /// <summary>The camera's device id; "" is the first camera Windows lists.</summary>
+    public string CameraDevice { get; set; } = "";
+    /// <summary>An opened (not "kept on") camera turns off after this many seconds unused.</summary>
+    public int CameraOffSeconds { get; set; } = 60;
+    public static readonly int[] CameraOffChoices = [30, 60, 300];
+    /// <summary>The camera window shows a mirror view, like a video call. Claude gets the real view.</summary>
+    public bool CameraMirror { get; set; } = true;
+    /// <summary>Width of the picture sent to Claude.</summary>
+    public int CameraPictureWidth { get; set; } = 768;
+    public static readonly (int Width, string Name, string Note)[] CameraPictureSizes =
+        [(512, "Small", "512 px wide"), (768, "Medium", "768 px wide"), (1024, "Large", "1024 px wide")];
+    /// <summary>Where the camera window was put; null until it is dragged.</summary>
+    public double? CameraLeft { get; set; }
+    public double? CameraTop { get; set; }
+
     /// <summary>Days of action log kept. 0 keeps them all.</summary>
     public int LogKeepDays { get; set; } = 90;
     public static readonly int[] LogKeepChoices = [30, 90, 365, 0];
@@ -329,6 +345,9 @@ public sealed class AppSettings
         if (!UsageNoticeChoices.Contains(UsageNoticeAt)) UsageNoticeAt = 80;
         if (!UsageAskChoices.Contains(UsageAskAt)) UsageAskAt = 0;
         if (!LogKeepChoices.Contains(LogKeepDays)) LogKeepDays = 90;
+        if (!CameraOffChoices.Contains(CameraOffSeconds)) CameraOffSeconds = 60;
+        if (!CameraPictureSizes.Any(x => x.Width == CameraPictureWidth)) CameraPictureWidth = 768;
+        CameraDevice ??= "";
         AttachScreenToCommand = true;
         QuickOpen = true;
         AwakeMinutes = Math.Clamp(AwakeMinutes, 1, 30);
