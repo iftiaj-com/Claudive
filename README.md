@@ -18,7 +18,7 @@ Claude login. It never reads or copies the stored sign-in.
 - **Three ways to work**: *Do* (Claude carries out the task), *Teach* (Claude
   circles and points, you click), *Ask* (Claude answers about the screen and
   touches nothing).
-- **Three ways to listen**: push to talk (hold `F9`), wake word ("Hey Claude"),
+- **Three ways to listen**: push to talk (hold `Shift`), wake word ("Hey Claude"),
   and continuous (open microphone, each finished sentence is sent).
 - **An overlay** that shows where Claude clicks, draws circles, arrows and
   labels, and shows captions.
@@ -30,13 +30,13 @@ Claude login. It never reads or copies the stored sign-in.
 
 - Windows 10 or 11, x64
 - .NET 10 Desktop Runtime (to run) or the .NET 10 SDK (to build)
-- Claude Code CLI, signed in with your Claude plan:
+- Claude Code CLI (the `claude` program) installed.
 
-```powershell
-claude auth login
-```
-
-Claudive shows a notice with a **Check again** button until the sign-in is done.
+Claudive keeps its own Claude sign-in, in `%LOCALAPPDATA%\Claudive\claude`,
+apart from Claude Code's. On first start the bar shows **Sign in**: it opens
+Claude's own sign-in in your browser, and Claudive connects by itself once it
+is done. Claudive never sees your password. Signing out or switching accounts
+in Claudive does not sign Claude Code out.
 
 ## Build and run
 
@@ -97,7 +97,8 @@ A change applies from the next request, which starts a fresh session.
 Shortcuts (both can be changed in Settings):
 
 - `Ctrl+Alt+Space` brings up the bar. While Claude works, it stops the task.
-- `F9`, held down, is push to talk.
+- `Left Shift` or `Right Shift`, held down, is push to talk (when the mic is set
+  to Push to talk). Both can be changed in Settings > Voice.
 
 Claude's work is shown by a halo around the cursor. An orange line around the
 whole screen can be turned on in Settings, under Look.
@@ -197,6 +198,16 @@ turned off in Settings ("Show words while I speak").
 In push-to-talk mode the microphone is opened only while the key is held.
 
 ## Safety
+
+- **Before sending** (Settings > Safety): **Ask me** (the default, the confirm
+  window) or **Count down**. Count down shows the message and sends it after
+  2, 3 (default), 4 or 5 seconds unless you press Esc, click Cancel or say
+  "stop". With Count down on, **Always ask before deleting** (on by default)
+  keeps the confirm window for deleting and removing. Buying, paying and
+  installing always ask. Claude names the kind of each question (send, delete,
+  buy, install, other); anything else asks.
+- **After a pause** (Settings > Safety): wait for "continue" (the default), or
+  resume once the mouse and keyboard rest for 3 seconds.
 
 - Claude is asked to confirm, and Claudive also checks on its own, before a
   click on a button such as Send, Post, Submit, Delete, Buy or Install. The
@@ -412,7 +423,107 @@ Every feature and every avatar is open to every user. Nothing is locked
 behind a plan, a key or a setting. Each person uses Claudive with their own
 Claude sign-in on their own PC.
 
-## Screenshot size
+## Brain (Settings)
 
-- Settings > Claude > Screenshot size: Small (faster, 960 px), Default
-  (balanced, 1280 px) or Large (slower, 1600 px), measured on the longest edge.
+The page that was called "Claude" is now **Brain**.
+
+- **Claude account:** a green dot with the plan and email when connected, and
+  **Switch account** and **Sign out** buttons. Sign out asks once, inside the
+  row. When not connected: **Sign in**, then "Waiting for you to sign in" until
+  the browser sign-in is done. These act at once, not on Save.
+- **Model:** Sonnet 5.5 (recommended), Opus 5.5, Haiku 5.5, or Other for any
+  name the `claude` program accepts.
+- **Action speed:** Deliberate, Balanced (the default) or Fast. It sets the
+  pointer speed, the typing pace, the screenshot size (1600, 1280 or 960 px on
+  the longest edge) and how long Claudive waits for the screen to settle. It
+  replaces the old Screenshot size and Cursor glide time settings; a saved
+  screenshot size becomes the nearest speed.
+- Sending a screenshot with each request and opening apps at once are always
+  on, so they no longer have switches.
+
+## Faster voice
+
+- **Start while I speak:** at each short pause (about 0.3 s), Claudive reads
+  the words so far. A plain "open" for a well-known app (Notepad, Calculator,
+  Settings, Chrome and the rest of the built-in list) starts at once, about
+  0.4 s before the final words are ready (voice test, Moonshine model). When
+  the final words ask for the same app, it is not opened twice. When they ask
+  for more, Claude is told the app is already open. Guessed app names, Ask and
+  Teach mode, dictation and push-to-talk wait for the final words.
+- **Cut in:** while Claudive reads a reply aloud, the wake phrase, "stop",
+  "be quiet" or a yes or no to a waiting question stops the voice and is acted
+  on. Holding the talk key also stops it. Other talk, and Claudive's own voice
+  heard back through the speakers, is ignored. The voice test feeds the voice
+  and the user apart; in a real room they mix, which was not tested.
+- **Settings > Voice:** a live level bar under the microphone ("It hears
+  you"), the reply voice from the voices installed in Windows with a Test
+  button, and a reading speed (Slower, Normal, Faster).
+
+## Watching the screen
+
+- After each act call, Claude gets a "Changes:" line: windows that opened or
+  closed, the window in front, and where the screen changed.
+- **wait** tool: Claude asks Claudive to wait on the PC until the screen
+  settles, an area changes, some text shows or goes away, or a window opens or
+  closes. Claude is called back only when it happens, or after up to 60
+  seconds. Text is read from the window's controls and window titles, not from
+  pixels, so text drawn inside pictures is not seen.
+- **watch** tool: "tell me when the download finishes". Claudive watches in the
+  background after the turn ends, for up to 60 minutes, and shows and reads the
+  message when it happens. "Stop", Esc twice or the Stop button ends it.
+- When an app opens behind other windows (Windows Settings often does), the
+  open step brings it to the front, and a page that opens inside the window
+  already in front counts as opened at once.
+- Timed with real Claude (Sonnet 5.5, one run each, so treat these as rough):
+  "Open Settings, go to Display, tell me my resolution" went from 12.0 s and 5
+  Claude calls to 5.1 s and 2 calls; "go to About, tell me the device name"
+  from 8.7 s and 3 calls to 4.6 s and 2 calls.
+
+## Installer
+
+`installer\build.ps1` makes `installer\output\Claudive-Setup-<version>.exe`, a
+single file to give to people who don't code. It needs Inno Setup 6 on the
+build PC.
+
+- The app is built self-contained, so the target PC needs no .NET.
+- The Moonshine speech model is included. No source code is shipped.
+- It installs for the current user only, with no administrator prompt.
+- If Claude Code is missing, setup offers to install it from claude.ai.
+- Uninstall from Windows Settings > Apps. It offers to keep or remove the
+  settings in `%LOCALAPPDATA%\Claudive`.
+- The installer is not code-signed, so Windows SmartScreen asks first:
+  More info > Run anyway.
+
+## Wake window
+
+In wake-word mode, "Hey Claude" (or any wake phrase) wakes Claudive. It then
+keeps listening without the wake phrase for a while: 2 minutes by default,
+1 to 30 minutes in Settings > Voice > Stay awake for. Each request, and each
+reply from Claude, starts the time again. Say "go to sleep" or "that's all"
+to stop sooner. "Stop listening" still turns the voice off.
+
+## Shortcuts
+
+Settings > Voice shows each shortcut as keys. Click the box and press the
+keys, or use the keyboard button to pick them on an on-screen keyboard.
+
+- Keys held together make one shortcut, such as `Ctrl + Alt + Space`.
+- "+ Or" adds another key or keys that do the same, such as
+  `Left Shift or Right Shift`. The × next to a choice removes it.
+- Click "and" or "or" between keys to swap it: "Left Shift and Right Shift"
+  (held together) becomes "Left Shift or Right Shift" (either one).
+- The reset button puts the default shortcut back.
+- Left and right Shift, Ctrl, Alt and Win are told apart.
+- A typing key alone (a letter, Space, Enter) is refused, since it would stop
+  working in other apps.
+- Push to talk on a Shift key starts after a short hold (a quarter second)
+  with no other key pressed, so typing capitals never opens the mic.
+- Changes apply as soon as Settings is saved.
+
+## Messages in your voice
+
+Messages, chats, emails and posts are written as you, to the person reading
+them. "Text Alma she won 20 ringgit" is sent as "You won 20 ringgit!", and
+"tell Sam I'll be late" as "I'll be late." Say "exactly" or "word for word"
+to send your words unchanged. The confirm question before sending shows the
+final text, so it can still be denied.

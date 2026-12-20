@@ -16,6 +16,8 @@ public interface IAgentUi
     void ShowCaption(string text, bool speak);
     /// <summary>Asks the user to allow a step. False on "no" and on timeout.</summary>
     Task<bool> ConfirmAsync(string question, CancellationToken ct);
+    /// <summary>Shows a short countdown before a step. True when it ran out without the user stopping it.</summary>
+    Task<bool> CountdownAsync(string question, int seconds, CancellationToken ct) => ConfirmAsync(question, ct);
 }
 
 /// <summary>A screenshot plus a text summary of the screen, ready to send to Claude.</summary>

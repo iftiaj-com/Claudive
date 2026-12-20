@@ -32,17 +32,40 @@ public class VoiceRouterTests
         Assert.Equal(VoiceActionKind.None, Router().Route(heard, "wake", false, false).Kind);
 
     [Fact]
-    public void The_wake_word_alone_opens_a_short_window_for_the_request()
+    public void Once_woken_claudive_keeps_listening_until_the_time_runs_out()
     {
         var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
-        var r = Router(() => now);
+        var r = new VoiceRouter(["hey claude"], 120, () => now);
         Assert.Equal(VoiceActionKind.WakeOnly, r.Route("Hey Claude", "wake", false, false).Kind);
         Assert.Equal(VoiceActionKind.Command, r.Route("open notepad", "wake", false, false).Kind);
-        // The window closes after one request.
-        Assert.Equal(VoiceActionKind.None, r.Route("open paint", "wake", false, false).Kind);
+        now = now.AddSeconds(100);
+        Assert.Equal(VoiceActionKind.Command, r.Route("open paint", "wake", false, false).Kind);   // many requests, no wake word
+        now = now.AddSeconds(100);                                                                   // each request starts the time again
+        Assert.Equal(VoiceActionKind.Command, r.Route("type hello world", "wake", false, false).Kind);
+        Assert.Equal(VoiceActionKind.None, r.Route("hmm", "wake", false, false).Kind);               // room noise is not a request
+        now = now.AddSeconds(121);
+        Assert.Equal(VoiceActionKind.None, r.Route("open notepad", "wake", false, false).Kind);      // asleep again
+    }
 
-        Assert.Equal(VoiceActionKind.WakeOnly, r.Route("Hey Claude", "wake", false, false).Kind);
-        now = now.AddSeconds(30);
+    [Fact]
+    public void A_wake_phrase_with_a_request_also_opens_the_window()
+    {
+        var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        var r = new VoiceRouter(["hey claude"], 120, () => now);
+        Assert.Equal(VoiceActionKind.Command, r.Route("Hey Claude, open notepad", "wake", false, false).Kind);
+        now = now.AddSeconds(60);
+        Assert.Equal(VoiceActionKind.Command, r.Route("now open paint", "wake", false, false).Kind);
+    }
+
+    [Theory]
+    [InlineData("Go to sleep.")]
+    [InlineData("That's all.")]
+    [InlineData("Hey Claude, go to sleep.")]
+    public void Go_to_sleep_closes_the_window(string heard)
+    {
+        var r = new VoiceRouter(["hey claude"], 120);
+        r.Route("Hey Claude", "wake", false, false);
+        Assert.Equal(VoiceActionKind.Sleep, r.Route(heard, "wake", false, false).Kind);
         Assert.Equal(VoiceActionKind.None, r.Route("open notepad", "wake", false, false).Kind);
     }
 
@@ -135,6 +158,7 @@ public class LocalVoiceCommandTests
     [InlineData("Effort high.", "effort:high")]
     [InlineData("Set effort to extra high", "effort:xhigh")]
     [InlineData("Minimize Claudive.", "shrink")]
+    [InlineData("Minimize claw dive.", "shrink")]
     [InlineData("Shrink", "shrink")]
     [InlineData("Expand", "expand")]
     [InlineData("New session.", "newsession")]

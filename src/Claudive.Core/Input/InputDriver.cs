@@ -16,6 +16,8 @@ public sealed class InputDriver
 
     /// <summary>Time for one cursor glide. 0 jumps at once.</summary>
     public int MoveDurationMs { get; set; } = 160;
+    /// <summary>Pause after each small batch of typed characters.</summary>
+    public int TypePauseMs { get; set; } = 6;
 
     /// <summary>Raised with real desktop pixels each time Claudive clicks, for the overlay ripple.</summary>
     public event Action<int, int>? Clicked;
@@ -127,7 +129,7 @@ public sealed class InputDriver
             if (batch.Count == 0) return;
             Native.SendInput((uint)batch.Count, batch.ToArray(), InputSize);
             batch.Clear();
-            Thread.Sleep(6);
+            Thread.Sleep(TypePauseMs);
         }
 
         foreach (char c in text)

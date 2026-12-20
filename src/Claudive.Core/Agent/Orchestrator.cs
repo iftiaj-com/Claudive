@@ -60,6 +60,9 @@ public sealed class Orchestrator : IAsyncDisposable
     private readonly System.Threading.Timer _refreshTimer;
     // A look at the screen taken while the user's words were still being turned into text.
     private Task<Observation?>? _earlyLook;
+    // An app opened while the user was still speaking: (target, label, when).
+    private (string Target, string Label, DateTime At)? _earlyOpen;
+    private Task? _earlyOpenTask;
     private DateTime _earlyLookAt;
     // The reply Claude handed over with its last action; the turn ends without another Claude call.
     private volatile string? _finishText;
@@ -77,8 +80,8 @@ public sealed class Orchestrator : IAsyncDisposable
     private int _watchChecks;
     private int _watchBusy;
 
-    /// <summary>True while teach mode watches the screen for the user's progress.</summary>
-    public bool IsWatching => _watching;
+    /// <summary>True while teach mode watches the screen for the user's progress, or a background watch runs.</summary>
+    public bool IsWatching => _watching || Tools.BackgroundWatching;
 
     public Orchestrator(AppSettings settings, IAgentUi ui)
     {
@@ -99,6 +102,7 @@ public sealed class Orchestrator : IAsyncDisposable
         Tools.RegisterAll(Server);
         _mcpConfigPath = Path.Combine(AppPaths.DataDir, "mcp-config.json");
         Tools.FinishOffered = text => _finishText = text;
+        Tools.WatchEnded += (_, text) => Reply(text);
         _refreshTimer = new System.Threading.Timer(_ => RefreshIdleSession(), null, 15000, 15000);
         _watchTimer = new System.Threading.Timer(_ => WatchTick(), null, 1000, 1000);
     }
@@ -238,6 +242,38 @@ public sealed class Orchestrator : IAsyncDisposable
     /// Called when the user stops speaking, before the words are turned into text: the screen is read
     /// meanwhile, so a spoken request does not wait for it. Used only if the request follows soon.
     /// </summary>
+    /// <summary>
+    /// Starts a plain "open X" for a well-known app while the user is still speaking, when they
+    /// pause. The final words then only confirm it, or Claude is told it is already open.
+    /// Only the built-in app list counts here; a guessed name waits for the final words.
+    /// </summary>
+    public bool OpenEarly(string soFar)
+    {
+        if (!Settings.QuickOpen || Settings.WorkMode != "do" || _turnActive || _hold != null || SetupProblem != null) return false;
+        if (State is AgentState.Paused or AgentState.Confirming or AgentState.Offline) return false;
+        if (QuickOpen.Match(soFar) is not { } app) return false;
+        if (_earlyOpen is { } e && e.Target == app.Target && (DateTime.UtcNow - e.At).TotalSeconds < 10) return false;
+        _earlyOpen = (app.Target, app.Label, DateTime.UtcNow);
+        TimingTrace.Write($"opening {app.Label} while the user speaks");
+        _earlyOpenTask = Task.Run(() =>
+        {
+            string? problem = Tools.QuickOpen(app.Target, app.Label);
+            if (problem != null) { _earlyOpen = null; Log.Write("early open skipped: " + problem); }
+            else Log.Write("early open: " + app.Label);
+        });
+        return true;
+    }
+
+    /// <summary>The app opened early, if it was in the last 15 seconds; it is used once.</summary>
+    private async Task<(string Target, string Label)?> TakeEarlyOpenAsync()
+    {
+        if (_earlyOpenTask is { } t) { try { await t.ConfigureAwait(false); } catch (Exception) { } }
+        _earlyOpenTask = null;
+        var e = _earlyOpen;
+        _earlyOpen = null;
+        return e is { } v && (DateTime.UtcNow - v.At).TotalSeconds < 15 ? (v.Target, v.Label) : null;
+    }
+
     public void PrepareLook()
     {
         if (_turnActive || !Settings.AttachScreenToCommand || SetupProblem != null) return;
@@ -271,6 +307,24 @@ public sealed class Orchestrator : IAsyncDisposable
         AppFinder.Preload();
     }
 
+    public const string NotSignedIn = "Claudive is not connected to a Claude account yet. Press Sign in and finish in your browser. Claudive connects by itself after that.";
+
+    /// <summary>The Claude account as last checked, or null before the first check.</summary>
+    public ClaudeCli.AuthStatus? Account { get; private set; }
+
+    /// <summary>Signs Claudive's own Claude folder out. Claudive then waits for a new sign-in, as on its first start.</summary>
+    public async Task SignOutAsync()
+    {
+        await StopAsync().ConfigureAwait(false);
+        _session?.Dispose();
+        _session = null;
+        _resumeId = null;
+        string? path = ClaudePath ?? ClaudeCli.Locate(Settings);
+        if (path != null) await ClaudeCli.LogoutAsync(path, Settings.AllowApiKeyEnv).ConfigureAwait(false);
+        Log.Write("signed out of Claude");
+        await CheckSetupAsync().ConfigureAwait(false);
+    }
+
     /// <summary>Looks for the claude program and its sign-in. Safe to call again after the user fixes something.</summary>
     public async Task CheckSetupAsync()
     {
@@ -281,9 +335,10 @@ public sealed class Orchestrator : IAsyncDisposable
             return;
         }
         var auth = await ClaudeCli.GetAuthStatusAsync(ClaudePath, Settings.AllowApiKeyEnv).ConfigureAwait(false);
+        Account = auth;
         if (!auth.LoggedIn)
         {
-            SetSetupProblem("Claude is not signed in on this PC. Open a terminal, run \"claude auth login\", then press Check again.");
+            SetSetupProblem(NotSignedIn);
             return;
         }
         SetSetupProblem(null);
@@ -352,6 +407,13 @@ public sealed class Orchestrator : IAsyncDisposable
             }
 
             _hold = null;
+            var early = await TakeEarlyOpenAsync().ConfigureAwait(false);
+            if (early is { } eo && QuickOpen.Match(text) is { } same && same.Target == eo.Target)
+            {
+                Reply($"Opened {eo.Label}.");
+                return;
+            }
+            if (early is { } opened) text += $"\n[{opened.Label} was opened already while I was speaking. Do not open it again.]";
             if (_turnActive && _session is { IsRunning: true } running)
             {
                 // Words from the user during a quiet progress check: the answer is for them, so it is shown.
@@ -391,6 +453,14 @@ public sealed class Orchestrator : IAsyncDisposable
                     return;
                 }
                 Log.Write("quick open passed to Claude: " + problem);
+            }
+
+            // "Stop" while a background watch runs ends the watch, with no Claude step.
+            if (Tools.BackgroundWatching && Voice.ControlIntent.Classify(text, paused: false) == Voice.Control.Stop)
+            {
+                Tools.StopBackgroundWatch();
+                Reply("Okay, I stopped watching.");
+                return;
             }
 
             // A new request. In teach mode it starts a lesson, or carries on the one being watched.
@@ -502,7 +572,7 @@ public sealed class Orchestrator : IAsyncDisposable
                 if (a.MessageId.Length > 0) _usageMessageId = a.MessageId;
                 if (a.Usage != null) { Usage.Record(a.MessageId, a.Usage); UsageChanged?.Invoke(); }
                 if (a.Error == "authentication_failed")
-                    SetSetupProblem("Claude is not signed in on this PC. Open a terminal, run \"claude auth login\", then press Check again.");
+                    SetSetupProblem(NotSignedIn);
                 if (a.Text.Trim().Length > 0 && a.Error == null)
                 {
                     string said = a.Text.Trim();
@@ -586,9 +656,10 @@ public sealed class Orchestrator : IAsyncDisposable
     /// <summary>Stops the running task at once: queued steps are dropped and held keys are let go.</summary>
     public async Task StopAsync()
     {
-        bool hadWork = _turnActive || _hold != null || _watching;
+        bool hadWork = _turnActive || _hold != null || _watching || Tools.BackgroundWatching;
         _hold = null;
         StopWatching();
+        Tools.StopBackgroundWatch();
         _quietCheck = false;
         try { _stopCts.Cancel(); } catch (ObjectDisposedException) { }
         Input.ReleaseAll();
@@ -624,8 +695,31 @@ public sealed class Orchestrator : IAsyncDisposable
         if (!Settings.PauseOnUserInput || _hold != null || !_turnActive || Settings.WorkMode != "do") return;
         _hold = PcTools.TookOverMessage;
         Tools.AbortInputForUser();
-        Emit("system", "I paused, since you took over. Say \"keep going\" when you want me to finish, or \"stop\" to end it.");
+        bool auto = Settings.AfterTakeover == "idle";
+        Emit("system", auto
+            ? $"I paused, since you took over. I'll carry on once you stop for {AppSettings.ResumeIdleSeconds} seconds, or say \"stop\" to end it."
+            : "I paused, since you took over. Say \"keep going\" when you want me to finish, or \"stop\" to end it.");
         SetState(AgentState.Paused);
+        if (auto) _ = ResumeWhenIdleAsync();
+    }
+
+    /// <summary>With "resume when I stop" chosen: carries on once the mouse and keyboard rest for a few seconds.</summary>
+    private async Task ResumeWhenIdleAsync()
+    {
+        string? hold = _hold;
+        var since = DateTime.UtcNow;
+        while (_hold != null && ReferenceEquals(_hold, hold) && DateTime.UtcNow - since < TimeSpan.FromMinutes(10))
+        {
+            await Task.Delay(250).ConfigureAwait(false);
+            uint idle = unchecked((uint)Environment.TickCount - Native.LastInputTick());
+            // The CLI winds the interrupted turn down first; resuming before that would be lost.
+            if (idle >= AppSettings.ResumeIdleSeconds * 1000 && !_turnActive && ReferenceEquals(_hold, hold))
+            {
+                Log.Write("resumed after the user stopped");
+                await ResumeAsync().ConfigureAwait(false);
+                return;
+            }
+        }
     }
 
     public Task ResumeAsync()
@@ -668,6 +762,18 @@ public sealed class Orchestrator : IAsyncDisposable
         public void ShowClick(int x, int y) => inner.ShowClick(x, y);
         public void ShowAnnotations(IReadOnlyList<Annotation> shapes, double seconds, bool clearFirst) => inner.ShowAnnotations(shapes, seconds, clearFirst);
         public void ShowCaption(string text, bool speak) => inner.ShowCaption(text, speak);
+
+        public async Task<bool> CountdownAsync(string question, int seconds, CancellationToken ct)
+        {
+            var before = owner.State;
+            owner.SetState(AgentState.Confirming);
+            try { return await inner.CountdownAsync(question, seconds, ct).ConfigureAwait(false); }
+            finally
+            {
+                if (owner.State == AgentState.Confirming)
+                    owner.SetState(owner._turnActive && before is AgentState.Confirming or AgentState.Idle or AgentState.Offline ? AgentState.Acting : before);
+            }
+        }
 
         public async Task<bool> ConfirmAsync(string question, CancellationToken ct)
         {

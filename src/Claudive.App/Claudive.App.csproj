@@ -10,6 +10,7 @@
     <AssemblyName>Claudive</AssemblyName>
     <RootNamespace>Claudive.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Claudive.ico</ApplicationIcon>
     <Version>0.1.0</Version>
     <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>

@@ -38,7 +38,6 @@ public partial class CommandBar : Window
     public event Action? LoginRequested;
     public event Action? HotkeyPressed;
 
-    private const int HotkeyId = 0xC1D;
     private readonly AppSettings _settings;
     private readonly ObservableCollection<LogLine> _log = [];
     private AgentState _state = AgentState.Offline;
@@ -93,9 +92,7 @@ public partial class CommandBar : Window
     {
         base.OnSourceInitialized(e);
         _hwnd = new WindowInteropHelper(this).Handle;
-        HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
         ApplyCaptureSetting();
-        RegisterHotkey();
     }
 
     /// <summary>Keeps the bar out of screenshots, so Claude never sees (or clicks) its own controls.</summary>
@@ -105,35 +102,8 @@ public partial class CommandBar : Window
             Native.SetWindowDisplayAffinity(_hwnd, _settings.HideFromCapture ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE);
     }
 
-    public bool RegisterHotkey()
-    {
-        if (_hwnd == 0) return false;
-        Native.UnregisterHotKey(_hwnd, HotkeyId);
-        try
-        {
-            var chord = KeyParser.ParseChord(_settings.Hotkey);
-            uint mods = Native.MOD_NOREPEAT;
-            if (chord.HasModifier(KeyParser.VK_CONTROL)) mods |= Native.MOD_CONTROL;
-            if (chord.HasModifier(KeyParser.VK_MENU)) mods |= Native.MOD_ALT;
-            if (chord.HasModifier(KeyParser.VK_SHIFT)) mods |= Native.MOD_SHIFT;
-            if (chord.HasModifier(KeyParser.VK_LWIN)) mods |= Native.MOD_WIN;
-            return Native.RegisterHotKey(_hwnd, HotkeyId, mods, chord.Key);
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
-    }
-
-    private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
-    {
-        if (msg == Native.WM_HOTKEY && wParam == HotkeyId)
-        {
-            handled = true;
-            HotkeyPressed?.Invoke();
-        }
-        return 0;
-    }
+    /// <summary>The open-or-stop shortcut was pressed (raised by the keyboard hook).</summary>
+    public void RaiseHotkey() => HotkeyPressed?.Invoke();
 
     // ------------------------------------------------------------ state
 
@@ -205,7 +175,7 @@ public partial class CommandBar : Window
         ModeText.Text = _settings.WorkMode switch { "teach" => "Teach", "ask" => "Ask", _ => "Do" };
         MicText.Text = _settings.VoiceMode switch
         {
-            "push" => "Hold " + _settings.PushToTalkKey,
+            "push" => "Hold " + Keys.Short(_settings.PushToTalkKey),
             "wake" => "“Hey Claude”",
             "continuous" => "Open mic",
             _ => "Off",
@@ -262,7 +232,7 @@ public partial class CommandBar : Window
     {
         SetupPanel.Visibility = problem == null ? Visibility.Collapsed : Visibility.Visible;
         SetupText.Text = problem ?? "";
-        LoginButton.Visibility = problem != null && problem.Contains("signed in") ? Visibility.Visible : Visibility.Collapsed;
+        LoginButton.Visibility = problem != null && problem.Contains("Sign in") ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void Login_Click(object sender, RoutedEventArgs e) => LoginRequested?.Invoke();
@@ -354,7 +324,7 @@ public partial class CommandBar : Window
     private void MicButton_Click(object sender, RoutedEventArgs e)
     {
         var menu = new ContextMenu();
-        menu.Items.Add(Item($"Push to talk (hold {_settings.PushToTalkKey})", _settings.VoiceMode == "push", () => VoiceModeChosen?.Invoke("push")));
+        menu.Items.Add(Item($"Push to talk (hold {Keys.Short(_settings.PushToTalkKey)})", _settings.VoiceMode == "push", () => VoiceModeChosen?.Invoke("push")));
         menu.Items.Add(Item("Wake word (say “Hey Claude”)", _settings.VoiceMode == "wake", () => VoiceModeChosen?.Invoke("wake")));
         menu.Items.Add(Item("Continuous (open mic, every sentence is sent)", _settings.VoiceMode == "continuous", () => VoiceModeChosen?.Invoke("continuous")));
         menu.Items.Add(new Separator());
@@ -415,7 +385,6 @@ public partial class CommandBar : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        if (_hwnd != 0) Native.UnregisterHotKey(_hwnd, HotkeyId);
         base.OnClosed(e);
     }
 }

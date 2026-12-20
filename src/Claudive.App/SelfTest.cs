@@ -119,7 +119,7 @@ public static partial class SelfTest
 
             var list = await Rpc("tools/list");
             var names = list?["result"]?["tools"]?.AsArray().Select(t => (string?)t?["name"]).ToList() ?? [];
-            string[] expected = ["look", "act", "open", "windows", "clipboard", "annotate", "say", "confirm", "routine"];
+            string[] expected = ["look", "act", "open", "wait", "watch", "windows", "clipboard", "annotate", "say", "confirm", "routine"];
             Add("all tools are listed", expected.All(names.Contains), string.Join(",", names));
 
             // ---- eyes
@@ -253,6 +253,47 @@ public static partial class SelfTest
             confirmAnswer = true;
             r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{delete.Id}}"}],"look_after":false}""");
             Add("safety: after yes, the risky click goes through", !r.IsError && (bool?)State()?["deleted"] == true, FirstLines(r.Text, 1));
+
+            // ---- watching the screen: what changed, waiting on the PC, and watching in the background
+            r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{note.Id}}"}]}""");
+            string changesLine = r.Text.Split('\n').FirstOrDefault(l => l.StartsWith("Changes:")) ?? "";
+            Add("act: says what changed", !r.IsError && changesLine.Length > 0, changesLine);
+
+            var w1 = await Tool("wait", """{"until":"window","text":"Claudive TestPad","seconds":5}""");
+            Add("wait: a window that is open is found at once", !w1.IsError && w1.Text.StartsWith("Done waiting"), FirstLines(w1.Text, 1));
+            var waitClock = Stopwatch.StartNew();
+            var w2 = await Tool("wait", """{"until":"text","text":"zzz never shown zzz","seconds":2}""");
+            Add("wait: gives up after its time", !w2.IsError && w2.Text.StartsWith("Waited") && waitClock.Elapsed.TotalSeconds is >= 1.8 and < 9,
+                $"{waitClock.Elapsed.TotalSeconds:0.0} s: {FirstLines(w2.Text, 1)}");
+            var w3 = await Tool("wait", """{"until":"text","text":"Press me","seconds":5}""");
+            Add("wait: finds text inside the window in front", !w3.IsError && w3.Text.StartsWith("Done waiting"), FirstLines(w3.Text, 1));
+            var changeWait = Tool("wait", $$"""{"until":"change","area":[{{note.X - 160}},{{note.Y - 20}},{{note.X + 160}},{{note.Y + 20}}],"seconds":8}""");
+            await Task.Delay(700);
+            await Tool("act", $$"""{"steps":[{"do":"click","el":"{{note.Id}}"},{"do":"key","keys":"ctrl+a"},{"do":"type","text":"WWWWWWWWWWWWWWWWWWWWWWWW changed"}],"look_after":false}""");
+            var w4 = await changeWait;
+            Add("wait: notices when an area changes", !w4.IsError && w4.Text.StartsWith("Done waiting"), FirstLines(w4.Text, 1));
+            await Tool("act", $$"""{"steps":[{"do":"set","el":"{{note.Id}}","text":"set works"}],"look_after":false}""");
+
+            bool? watchHappened = null;
+            string watchText = "";
+            host.Orchestrator.Tools.WatchEnded += (ok, t) => { watchHappened = ok; watchText = t; };
+            var wa = await Tool("watch", """{"until":"window","text":"Claudive TestPad","message":"The TestPad is open.","minutes":1}""");
+            await WaitFor(() => watchHappened != null, 5000);
+            Add("watch: tells the user when it happens", !wa.IsError && watchHappened == true && watchText == "The TestPad is open.", $"{FirstLines(wa.Text, 1)} -> {watchHappened} \"{watchText}\"");
+            var wb = await Tool("watch", """{"until":"window","text":"zzz never open zzz","message":"never","minutes":1}""");
+            bool watchRunning = host.Orchestrator.Tools.BackgroundWatching;
+            host.Orchestrator.Tools.StopBackgroundWatch();
+            Add("watch: runs in the background until stopped", !wb.IsError && watchRunning && !host.Orchestrator.Tools.BackgroundWatching);
+
+            settings.BeforeSending = "countdown";
+            var cf1 = await Tool("confirm", """{"question":"Send \"hi\" to Sam?","kind":"send"}""");
+            var cf2 = await Tool("confirm", """{"question":"Buy the book?","kind":"buy"}""");
+            var cf3 = await Tool("confirm", """{"question":"Delete the draft?","kind":"delete"}""");
+            settings.BeforeSending = "ask";
+            bool counted;
+            lock (confirmsAsked) counted = confirmsAsked.Contains("countdown: Send \"hi\" to Sam?") && confirmsAsked.Contains("Buy the book?") && confirmsAsked.Contains("Delete the draft?");
+            Add("confirm: a send counts down when chosen; buying and deleting still ask", counted && !cf1.IsError && !cf2.IsError && !cf3.IsError,
+                string.Join(" | ", confirmsAsked.TakeLast(3)));
 
             r = await Tool("open", """{"target":"powershell"}""");
             Add("safety: open refuses a command shell", r.IsError && r.Text.Contains("runs commands"), FirstLines(r.Text, 1));
@@ -453,7 +494,7 @@ public static partial class SelfTest
             await Task.Delay(300);
             File.WriteAllBytes(Path.Combine(outDir, "bar-live.jpg"), BarShot());
             host.Bar.SetLive("");
-            host.Bar.ShowSetup("Claude is not signed in on this PC. Open a terminal, run \"claude auth login\", then press Check again.");
+            host.Bar.ShowSetup(Claudive.Core.Agent.Orchestrator.NotSignedIn);
             await Task.Delay(400);
             File.WriteAllBytes(Path.Combine(outDir, "bar-setup.jpg"), BarShot());
             host.Bar.ShowSetup(null);
@@ -605,7 +646,17 @@ public static partial class SelfTest
                 host.Orb.LastMenu!.IsOpen = false;
                 host.Expand(focus: false);
 
-                var sw = new SettingsWindow(settings, "test engine") { WindowStartupLocation = WindowStartupLocation.Manual, Left = 120, Top = 120, Height = 640, Topmost = true };
+                // A made-up account, so the Brain page can be shown in each state without touching a real sign-in.
+                Claudive.Core.Brain.ClaudeCli.AuthStatus fakeAccount = new(true, "signed in", "someone@example.com", "Team plan");
+                bool fakeWaiting = false;
+                var fakeLink = new ClaudeAccountLink
+                {
+                    Current = () => fakeAccount,
+                    SignIn = () => fakeWaiting = true,
+                    SignOut = async () => { await Task.Delay(150); fakeAccount = new(false, "not signed in"); },
+                    Waiting = () => fakeWaiting,
+                };
+                var sw = new SettingsWindow(settings, "test engine", fakeLink) { WindowStartupLocation = WindowStartupLocation.Manual, Left = 120, Top = 120, Height = 640, Topmost = true };
                 sw.Show();
                 await Task.Delay(400);
                 await Task.Delay(400);
@@ -614,6 +665,20 @@ public static partial class SelfTest
                 if (combo != null) combo.IsDropDownOpen = true;
                 await Snap("ui-settings-dropdown.jpg", Frame(sw)); shots.Add("dropdown");
                 if (combo != null) combo.IsDropDownOpen = false;
+                {
+                    // ---- Phase A: mic level bar and reply voice rows on the Voice page
+                    await Task.Delay(600);
+                    var texts = FindAll<System.Windows.Controls.TextBlock>(sw).Select(t => t.Text).ToList();
+                    bool meter = texts.Any(t => t is "Speak to test it." or "It hears you." || t.StartsWith("The microphone could not be opened"));
+                    bool voiceRow = texts.Contains("Reply voice") && texts.Contains("Reading speed");
+                    var testBtn = FindAll<System.Windows.Controls.Button>(sw).FirstOrDefault(b => b.Content as string == "Test");
+                    Add("voice page: mic level bar and reply voice rows", meter && voiceRow && testBtn != null,
+                        $"meter {meter}, voice rows {voiceRow}, test button {testBtn != null}, voices {Claudive.Core.Voice.Speaker.InstalledVoices().Count}");
+                    FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault()?.ScrollToVerticalOffset(380);
+                    await Task.Delay(300);
+                    await Snap("ui-settings-voice-speech.jpg", Frame(sw));
+                    FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault()?.ScrollToTop();
+                }
                 foreach (var page in sw.PageNames.Skip(1))
                 {
                     sw.ShowPage(page);
@@ -632,6 +697,104 @@ public static partial class SelfTest
                 if (teachBox != null) teachBox.IsDropDownOpen = false;
                 shots.Add("settings pages");
                 {
+                    // ---- shortcuts: key caps with "or", recording, and the on-screen keyboard
+                    sw.ShowPage("Voice");
+                    await Task.Delay(300);
+                    var boxes = FindAll<KeyBindingBox>(sw).ToList();
+                    FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault()?.ScrollToVerticalOffset(60);
+                    await Task.Delay(300);
+                    await Snap("ui-settings-keys.jpg", Frame(sw));
+                    string pttShown = boxes.Count > 0 ? boxes[0].Value : "";
+                    bool refused = false, swapOk = false;
+                    string swapNote = "";
+                    if (boxes.Count > 1)
+                    {
+                        boxes[1].Commit([0x78], adding: true);                          // F9 as an "or"
+                        try { boxes[1].Commit([0x41], adding: true); } catch { }       // "A" alone is refused
+                        refused = boxes[1].Options.Count == 2;
+                        await Task.Delay(200);
+                        await Snap("ui-settings-keys-or.jpg", Frame(sw));
+                        boxes[0].MergeAt(1);                                          // or -> and
+                        string merged = boxes[0].Value;
+                        await Task.Delay(200);
+                        await Snap("ui-settings-keys-and.jpg", Frame(sw));
+                        boxes[0].SplitAt(0, 1);                                       // and -> or
+                        string split = boxes[0].Value;
+                        boxes[1].ResetToDefault();
+                        swapOk = merged == "Left Shift + Right Shift" && split == "Left Shift or Right Shift" && boxes[1].Value == "Ctrl + Alt + Space";
+                        swapNote = $"merged \"{merged}\", split \"{split}\", reset \"{boxes[1].Value}\"";
+                        boxes[1].Commit([0x78], adding: true);
+                        boxes[0].StartRecording(adding: false);
+                        await Task.Delay(200);
+                        await Snap("ui-settings-keys-recording.jpg", Frame(sw));
+                        boxes[0].StopRecording();
+                    }
+                    var pick = new KeyboardPicker("Push-to-talk key", canAdd: true) { Owner = sw, Topmost = true };
+                    pick.Show();
+                    pick.Toggle(Claudive.Core.Input.KeyBinding.LCtrl);
+                    pick.Toggle(0x78);
+                    await Task.Delay(400);
+                    await Snap("ui-keyboard-picker.jpg", Frame(pick));
+                    string picked = string.Join("+", pick.Keys);
+                    pick.Close();
+                    Add("shortcuts: shown as keys, \"or\" adds a choice, typing keys are refused, keyboard picks keys",
+                        pttShown == "Left Shift or Right Shift" && refused && swapOk && boxes.Count == 2 && boxes[1].Value == "Ctrl + Alt + Space or F9" && picked == "162+120",
+                        $"push-to-talk \"{pttShown}\", hotkey \"{(boxes.Count > 1 ? boxes[1].Value : "")}\", refused={refused}, picked {picked}, {swapNote}");
+                }
+                {
+                    // ---- the Brain page: account states, and signing out asks first
+                    System.Windows.Controls.Button? Btn(string text) =>
+                        FindAll<System.Windows.Controls.Button>(sw).FirstOrDefault(b => b.Content as string == text && b.IsVisible);
+                    bool Shows(string text) => FindAll<System.Windows.Controls.TextBlock>(sw).Any(t => t.IsVisible && t.Text == text);
+                    void Press(System.Windows.Controls.Button? b) => b?.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    sw.ShowPage("Brain");
+                    await Task.Delay(400);
+                    await Snap("ui-settings-brain-connected.jpg", Frame(sw));
+                    bool connected = Shows("Connected") && Shows("Team plan \u00B7 someone@example.com") && Btn("Sign out") != null && Btn("Switch account") != null;
+                    Press(Btn("Sign out"));
+                    await Task.Delay(300);
+                    await Snap("ui-settings-brain-signout-ask.jpg", Frame(sw));
+                    bool asked = Shows("Sign out of Claude? Claudive stops working until you sign in again.") && !Shows("Connected");
+                    Press(Btn("Sign out"));
+                    await Task.Delay(600);
+                    await Snap("ui-settings-brain-signedout.jpg", Frame(sw));
+                    bool signedOut = Shows("Not connected") && Btn("Sign in") != null;
+                    Press(Btn("Sign in"));
+                    fakeLink.RaiseChanged();
+                    await Task.Delay(400);
+                    await Snap("ui-settings-brain-waiting.jpg", Frame(sw));
+                    bool waitingShown = Shows("Waiting for you to sign in\u2026") && Btn("Open sign-in again") != null;
+                    Add("brain page: shows the account, asks before signing out, then offers sign-in", connected && asked && signedOut && waitingShown,
+                        $"connected={connected} asked={asked} signedOut={signedOut} waiting={waitingShown}");
+
+                    // ---- Safety: the countdown rows show only with Count down picked
+                    sw.ShowPage("Safety");
+                    await Task.Delay(300);
+                    bool hiddenFirst = !Shows("Always ask before deleting");
+                    foreach (var rb in FindAll<System.Windows.Controls.RadioButton>(sw))
+                        if (System.Windows.Automation.AutomationProperties.GetName(rb) == "Count down") rb.IsChecked = true;
+                    await Task.Delay(300);
+                    await Snap("ui-settings-safety-countdown.jpg", Frame(sw));
+                    FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault()?.ScrollToVerticalOffset(400);
+                    await Task.Delay(300);
+                    await Snap("ui-settings-safety-takeover.jpg", Frame(sw));
+                    bool rowsShown = Shows("Always ask before deleting") && Shows("Countdown");
+                    Add("safety page: countdown length and the delete switch show only with Count down", hiddenFirst && rowsShown, $"hidden first={hiddenFirst} shown after={rowsShown}");
+
+                    // ---- the countdown itself: it goes ahead when the time runs out, and Cancel stops it
+                    var cdClock = Stopwatch.StartNew();
+                    var cd = host.Confirm.Countdown("Send \u201CYou won 20 ringgit!\u201D to Alma on WhatsApp?", 3, CancellationToken.None);
+                    await Task.Delay(900);
+                    await Snap("ui-countdown.jpg", Frame(host.Confirm));
+                    bool wentAhead = await cd;
+                    double took = cdClock.Elapsed.TotalSeconds;
+                    var cd2 = host.Confirm.Countdown("Send it?", 5, CancellationToken.None);
+                    await Task.Delay(300);
+                    Press(host.Confirm.DenyButton);
+                    bool stopped = !await cd2;
+                    Add("countdown: goes ahead when the time runs out, and Cancel stops it", wentAhead && took is > 2.5 and < 5 && stopped, $"went ahead={wentAhead} after {took:0.0} s, stopped={stopped}");
+                }
+                {
                     // ---- the orb shows the chosen avatar, in 2D or 3D, and can float
                     sw.ShowPage("Personalization");
                     await Task.Delay(400);
@@ -642,10 +805,10 @@ public static partial class SelfTest
                     var facingSlider = FindAll<System.Windows.Controls.Slider>(sw).FirstOrDefault();
                     if (facingSlider != null) { facingSlider.Value = 0; await Task.Delay(300); await Snap("ui-settings-facing-left.jpg", Frame(sw)); facingSlider.Value = 2; }
                     // As in the report: "Large" picked and holding the keyboard focus; its edges must not be cut.
-                    sw.ShowPage("Claude");
+                    sw.ShowPage("Brain");
                     await Task.Delay(400);
                     foreach (var rb in FindAll<System.Windows.Controls.RadioButton>(sw))
-                        if (System.Windows.Automation.AutomationProperties.GetName(rb) == "Large (Slower)") { rb.IsChecked = true; rb.Focus(); }
+                        if (System.Windows.Automation.AutomationProperties.GetName(rb) == "Deliberate (Easy to watch)") { rb.IsChecked = true; rb.Focus(); }
                     FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault()?.ScrollToVerticalOffset(220);
                     await Task.Delay(400);
                     await Snap("ui-settings-segment-focus.jpg", Frame(sw));

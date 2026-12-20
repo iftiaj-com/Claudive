@@ -47,6 +47,8 @@ public static class VoiceTest
         voice.Partial += t => { lock (partials) partials.Add((clock.ElapsedMilliseconds, t)); };
         voice.StopRequested += () => Interlocked.Increment(ref stops);
         voice.Woke += () => Interlocked.Increment(ref wakes);
+        int sleeps = 0;
+        voice.Slept += () => Interlocked.Increment(ref sleeps);
         voice.ConfirmAnswered += allow => { if (allow) Interlocked.Increment(ref yes); else Interlocked.Increment(ref no); };
         var appCommands = new List<string>();
         var dictated = new List<string>();
@@ -57,6 +59,13 @@ public static class VoiceTest
         voice.IsBusy = () => busy;
         voice.IsConfirmPending = () => confirm;
         voice.IsPaused = () => paused;
+        bool muted = false;
+        string? spokenNow = null;
+        int cutIns = 0;
+        var settles = new List<(long Ms, string Text)>();
+        voice.IsMuted = () => muted;
+        voice.SpokenText = () => spokenNow;
+        voice.CutIn += () => Interlocked.Increment(ref cutIns);
         voice.ResumeRequested += () => { Interlocked.Increment(ref resumes); paused = false; busy = true; }; // as in the app: going on ends the pause
 
         string engine = "";
@@ -207,6 +216,68 @@ public static class VoiceTest
                 Add("live text: off in settings means no guesses", whenOff == 0, $"guesses={whenOff}");
             }
 
+            // ---- start while I speak: a pause mid-phrase gives the words so far, before the final text
+            if (engine.StartsWith("local"))
+            {
+                voice.StartForTest("continuous");
+                voice.Settling += t => { lock (settles) settles.Add((clock.ElapsedMilliseconds, t)); };
+                foreach (var phraseText in new[] { "Open Notepad.", "Open the calculator." })
+                {
+                    lock (settles) settles.Clear();
+                    int heardBefore;
+                    lock (heard) heardBefore = heard.Count;
+                    var heardAt = new List<long>();
+                    void OnHeard(string _) { lock (heardAt) heardAt.Add(clock.ElapsedMilliseconds); }
+                    voice.Heard += OnHeard;
+                    Feed(Say(phraseText), realTime: true);
+                    voice.Heard -= OnHeard;
+                    (long Ms, string Text)? first;
+                    lock (settles) first = settles.Count > 0 ? settles[0] : null;
+                    long final = heardAt.Count > 0 ? heardAt[0] : -1;
+                    string? req = first is { } f ? voice.RequestSoFar(f.Text) : null;
+                    bool known = req != null && Claudive.Core.Agent.QuickOpen.Match(req) != null;
+                    Add($"start while I speak: \"{phraseText}\" is known before the final text", first != null && final > 0 && first.Value.Ms < final && known,
+                        first is { } g ? $"words so far \"{g.Text}\" at the pause, {final - g.Ms} ms before the final text \"{LastHeard()}\"; quick open match {known}" : $"no pause event; final \"{LastHeard()}\"");
+                }
+            }
+
+            // ---- wake mode with a pause after the wake phrase: the second pause still counts
+            if (engine.StartsWith("local"))
+            {
+                voice.StartForTest("wake");
+                lock (settles) settles.Clear();
+                var parts = new List<float>();
+                parts.AddRange(Say("Hey Claude."));
+                parts.AddRange(Quiet(0.45));
+                parts.AddRange(Say("Open Notepad."));
+                Feed(parts.ToArray(), realTime: true);
+                List<string> said;
+                lock (settles) said = settles.Select(x => x.Text).ToList();
+                bool early = said.Any(t => voice.RequestSoFar(t) is { } r && Claudive.Core.Agent.QuickOpen.Match(r) != null);
+                Add("start while I speak: wake phrase, a pause, then \"open Notepad\"", early, "pauses: " + string.Join(" | ", said) + $" || final \"{LastHeard()}\"");
+                voice.StartForTest("continuous");
+            }
+
+            // ---- cutting in while Claudive talks (sound fed alone: in a real room the voice and the user mix)
+            {
+                voice.StartForTest("continuous");
+                busy = false;
+                muted = true;
+                spokenNow = "Your screen resolution is nineteen twenty by ten eighty. Windows lists it as the recommended setting.";
+                int c0 = CommandCount(), k0 = cutIns, s0 = stops;
+                Feed(Say(spokenNow));
+                Add("talking: Claudive's own voice heard back is ignored", CommandCount() == c0 && cutIns == k0, $"requests={CommandCount() - c0}, cut-ins={cutIns - k0}");
+                Feed(Say("Open Notepad."));
+                Add("talking: a request without the wake phrase does not cut in", CommandCount() == c0 && cutIns == k0, $"requests={CommandCount() - c0}, cut-ins={cutIns - k0}, heard \"{LastHeard()}\"");
+                Feed(Say("Stop talking."));
+                Add("talking: \"stop talking\" silences the voice and sends nothing", cutIns == k0 + 1 && CommandCount() == c0 && stops == s0, $"cut-ins={cutIns - k0}, requests={CommandCount() - c0}, heard \"{LastHeard()}\"");
+                Feed(Say("Hey Claude, open the calculator."));
+                Add("talking: the wake phrase cuts in and the request goes on", cutIns == k0 + 2 && CommandCount() == c0 + 1 && Overlap(LastCommand(), "open the calculator") >= 0.6,
+                    $"cut-ins={cutIns - k0}, requests={CommandCount() - c0}, request \"{LastCommand()}\"");
+                muted = false;
+                spokenNow = null;
+            }
+
             busy = true;
             int stopsBefore = stops;
             Feed(Say("Stop."));
@@ -294,7 +365,7 @@ public static class VoiceTest
             // ---- spoken commands for Claudive itself, and dictation
             voice.StartForTest("continuous");
             foreach (var (said, key) in new[] { ("Use Opus.", "model:claude-opus-5-5"), ("Use Sonnet.", "model:claude-sonnet-5-5"), ("Effort high.", "effort:high"),
-                                                 ("Minimize.", "shrink"), ("Expand.", "expand"), ("New session.", "newsession") })
+                                                 ("Minimize Claudive.", "shrink"), ("Expand.", "expand"), ("New session.", "newsession") })
             {
                 int c0 = CommandCount(), h0, a0;
                 lock (heard) h0 = heard.Count;
@@ -332,8 +403,16 @@ public static class VoiceTest
             Feed(Say("Hey Claude."));
             bool woke = wakes == wakesBefore + 1;
             Feed(Say("Show me the desktop."));
-            Add("wake: the wake word alone opens a short follow-up window", woke && CommandCount() == n + 1 && Overlap(LastCommand(), "show me the desktop") >= 0.6,
+            Add("wake: the wake word alone opens the wake window", woke && CommandCount() == n + 1 && Overlap(LastCommand(), "show me the desktop") >= 0.6,
                 $"woke={woke}, request \"{LastCommand()}\"");
+            Feed(Say("Now open the notepad app."));
+            Add("wake: still awake, a second request needs no wake word", CommandCount() == n + 2 && Overlap(LastCommand(), "now open the notepad app") >= 0.6,
+                $"request \"{LastCommand()}\"");
+            Feed(Say("Go to sleep."), waitForText: false);
+            Thread.Sleep(1500);
+            Feed(Say("Open the settings window please."), waitForText: false);
+            Thread.Sleep(1500);
+            Add("wake: \"go to sleep\" closes the window", sleeps == 1 && CommandCount() == n + 2, $"sleeps={sleeps}, heard \"{LastHeard()}\"");
 
             // ---- push to talk
             Add("push mode starts", voice.StartForTest("push"), voice.Mode);

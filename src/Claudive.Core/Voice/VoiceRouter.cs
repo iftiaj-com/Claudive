@@ -6,6 +6,8 @@ namespace Claudive.Core.Voice;
 public enum VoiceActionKind
 {
     None, Command, Stop, ConfirmYes, ConfirmNo, Resume, WakeOnly,
+    /// <summary>"Go to sleep": the wake window closes.</summary>
+    Sleep,
     /// <summary>A command for Claudive itself, handled on this PC. Text is its key, such as "shrink" or "model:claude-opus-5-5".</summary>
     AppCommand,
     DictationStart, DictationEnd,
@@ -45,6 +47,8 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
     private static readonly HashSet<string> YesStarts = ["allow", "allowed", "yes", "yeah", "yep", "approve", "approved", "confirm", "confirmed", "proceed"];
     private static readonly HashSet<string> NoStarts =
         ["no", "nope", "deny", "denied", "denies", "denise", "denny", "deni", "danny", "don't", "dont", "do", "cancel", "reject", "stop", "never"];
+    private static readonly HashSet<string> SleepPhrases =
+        ["go to sleep", "sleep", "sleep now", "that's all", "thats all", "that is all", "that's all for now", "goodbye", "good bye", "bye claude", "goodbye claude"];
     private static readonly HashSet<string> ResumePhrases = ["continue", "resume", "go on", "carry on", "keep going"];
 
     /// <summary>Short phrases that act on their own. A speech engine can be told to expect them.</summary>
@@ -147,7 +151,7 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
         void Add(string key, params string[] phrases) { foreach (var p in phrases) d[p] = key; }
         // Only phrasings that name Claudive, its bar or its orb. A bare "minimize" or "bigger" is about
         // the window or page in front, and is handled there.
-        Add("shrink", "shrink", "shrink claudive", "go small", "minimize claudive", "minimise claudive", "minimize claude dive", "minimize clive",
+        Add("shrink", "shrink", "shrink claudive", "go small", "minimize claudive", "minimise claudive", "minimize claude dive", "minimize claw dive", "minimise claw dive", "minimize clive", "shrink claw dive",
             "orb mode", "small mode", "hide the bar", "collapse", "collapse the bar", "shrink the bar", "minimize the bar", "make claudive small");
         Add("expand", "expand", "expand claudive", "open the bar", "show the bar", "full bar", "expand the bar", "open claudive", "show claudive", "open claude dive", "show claude dive", "make claudive bigger");
         // The names, and the ways the speech model was heard to spell them ("use Sonnet" came out as "use on it").
@@ -203,8 +207,12 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
         return string.Join(' ', words);
     }
 
-    /// <summary>After the wake word alone, or after Claude answers, the next sentence needs no wake word.</summary>
+    /// <summary>
+    /// The wake window: after a wake phrase, after each request and after each reply, Claudive keeps
+    /// listening without the wake phrase for this long (Settings: "Stay awake for").
+    /// </summary>
     public void OpenFollowUp() => _followUpUntil = _now().AddSeconds(followUpSeconds);
+    public void CloseFollowUp() => _followUpUntil = DateTime.MinValue;
 
     public bool FollowUpOpen => _now() < _followUpUntil;
 
@@ -251,8 +259,8 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
         {
             _dictationLast = _now();
             string d = WithoutPlease(restNorm);
-            if (DictationEndPhrases.Contains(d)) { _dictating = false; return new(VoiceActionKind.DictationEnd); }
-            if (DictationSendPhrases.Contains(d)) { _dictating = false; return new(VoiceActionKind.DictateKey, "send"); }
+            if (DictationEndPhrases.Contains(d)) { _dictating = false; OpenFollowUp(); return new(VoiceActionKind.DictationEnd); }
+            if (DictationSendPhrases.Contains(d)) { _dictating = false; OpenFollowUp(); return new(VoiceActionKind.DictateKey, "send"); }
             if (DictationNewLinePhrases.Contains(d)) return new(VoiceActionKind.DictateKey, "newline");
             if (DictationUndoPhrases.Contains(d)) return new(VoiceActionKind.DictateKey, "undo");
             if (IsNoise(norm)) return VoiceAction.None;
@@ -267,14 +275,13 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
         {
             if (DictationStartPhrases.Contains(said))
             {
-                _followUpUntil = DateTime.MinValue;
                 _dictating = true;
                 _dictationLast = _now();
                 return new(VoiceActionKind.DictationStart);
             }
             if (AppCommands.TryGetValue(said, out var key))
             {
-                _followUpUntil = DateTime.MinValue;
+                if (mode == "wake") OpenFollowUp();
                 return new(VoiceActionKind.AppCommand, key);
             }
         }
@@ -286,14 +293,19 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
                 return restNorm.Length == 0 ? VoiceAction.None : new(VoiceActionKind.Command, hadWake ? rest : heard.Trim());
 
             case "wake":
+                // Once woken, Claudive stays awake: every request (and every reply) starts the time again.
                 if (hadWake)
                 {
-                    if (restNorm.Length == 0) { OpenFollowUp(); return new(VoiceActionKind.WakeOnly); }
-                    return new(VoiceActionKind.Command, rest);
+                    if (SleepPhrases.Contains(said)) { CloseFollowUp(); return new(VoiceActionKind.Sleep); }
+                    OpenFollowUp();
+                    return restNorm.Length == 0 ? new(VoiceActionKind.WakeOnly) : new(VoiceActionKind.Command, rest);
                 }
                 if (FollowUpOpen && !IsNoise(norm))
                 {
-                    _followUpUntil = DateTime.MinValue;
+                    if (SleepPhrases.Contains(said)) { CloseFollowUp(); return new(VoiceActionKind.Sleep); }
+                    // One stray word is more likely room noise than a request.
+                    if (norm.Split(' ').Length < 2 && !busy) return VoiceAction.None;
+                    OpenFollowUp();
                     return new(VoiceActionKind.Command, heard.Trim());
                 }
                 return VoiceAction.None;

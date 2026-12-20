@@ -100,6 +100,33 @@ public sealed class AppSettings
     public int FollowUpSeconds { get; set; } = 180;
 
     // Eyes and hands
+    /// <summary>"deliberate", "balanced" or "fast". Sets the cursor, typing, screenshot size and screen waits together.</summary>
+    public string? ActionSpeed { get; set; }
+
+    /// <summary>What one Action speed choice sets.</summary>
+    public sealed record SpeedProfile(string Id, string Name, string Note, int CursorMs, int TypePauseMs, int ShotEdge, int SettleMinMs, int SettleMaxMs);
+
+    /// <summary>The three Action speed choices offered in Settings.</summary>
+    public static readonly SpeedProfile[] ActionSpeeds =
+    [
+        new("deliberate", "Deliberate", "Easy to watch", 350, 20, 1600, 250, 1800),
+        new("balanced", "Balanced", "Recommended", 160, 6, 1280, 140, 1200),
+        new("fast", "Fast", "Quickest", 60, 2, 960, 80, 900),
+    ];
+
+    /// <summary>The Action speed in use.</summary>
+    [JsonIgnore]
+    public SpeedProfile Speed => ActionSpeeds.FirstOrDefault(p => p.Id == ActionSpeed) ?? ActionSpeeds[1];
+
+    /// <summary>Picks an Action speed and applies what it sets.</summary>
+    public void SetActionSpeed(string id)
+    {
+        ActionSpeed = ActionSpeeds.Any(p => p.Id == id) ? id : "balanced";
+        ScreenshotMaxEdge = Speed.ShotEdge;
+        CursorMoveMs = Speed.CursorMs;
+    }
+
+    /// <summary>Longest edge of the screenshots, in pixels. Set by the Action speed.</summary>
     public int ScreenshotMaxEdge { get; set; } = 1280;
 
     /// <summary>The three screenshot sizes offered in Settings: longest edge in pixels.</summary>
@@ -132,6 +159,15 @@ public sealed class AppSettings
     public bool ConfirmRiskyActions { get; set; } = true;
     public int ConfirmTimeoutSeconds { get; set; } = 30;
     public bool PauseOnUserInput { get; set; } = true;
+    /// <summary>"say": wait until the user says continue. "idle": go on once the user stops for a few seconds.</summary>
+    public string AfterTakeover { get; set; } = "say";
+    public const int ResumeIdleSeconds = 3;
+    /// <summary>"ask": the confirm window. "countdown": sending goes ahead after a short countdown unless stopped.</summary>
+    public string BeforeSending { get; set; } = "ask";
+    public int CountdownSeconds { get; set; } = 3;
+    public static readonly int[] CountdownChoices = [2, 3, 4, 5];
+    /// <summary>With the countdown on, deleting and removing still ask first.</summary>
+    public bool AlwaysAskDelete { get; set; } = true;
     public List<string> BlockedApps { get; set; } =
     [
         "KeePass", "KeePassXC", "1Password", "Bitwarden", "LastPass", "Dashlane", "NordPass", "ProtonPass", "RoboForm",
@@ -143,14 +179,24 @@ public sealed class AppSettings
     /// <summary>off | push | wake | continuous</summary>
     public string VoiceMode { get; set; } = "wake";
     public List<string> WakePhrases { get; set; } = ["hey claude", "ok claude", "okay claude", "hi claude"];
-    public string PushToTalkKey { get; set; } = "F9";
-    public string Hotkey { get; set; } = "Ctrl+Alt+Space";
+    /// <summary>Push-to-talk shortcut, as <see cref="Input.KeyBinding"/> text. "or" separates choices; "+" joins keys held together.</summary>
+    public string PushToTalkKey { get; set; } = DefaultPushToTalk;
+    public string Hotkey { get; set; } = DefaultHotkey;
+    public const string DefaultPushToTalk = "Left Shift or Right Shift", DefaultHotkey = "Ctrl + Alt + Space";
+    /// <summary>Bumped when the shortcut defaults change, so old defaults move to the new ones once.</summary>
+    public int KeysVersion { get; set; }
     /// <summary>auto | sherpa | windows</summary>
     public string SttEngine { get; set; } = "auto";
     public string? SpeechModelDir { get; set; }
     /// <summary>The microphone's name, as Windows lists it. Empty means the Windows default microphone.</summary>
     public string? Microphone { get; set; }
     public bool SpeakReplies { get; set; }
+    /// <summary>The Windows voice that reads replies, by name. Null means the Windows default voice.</summary>
+    public string? SpeakVoice { get; set; }
+    /// <summary>slow | normal | fast</summary>
+    public string SpeakSpeed { get; set; } = "normal";
+    public static readonly (string Id, string Name, int Rate)[] SpeakSpeeds = [("slow", "Slower", -1), ("normal", "Normal", 1), ("fast", "Faster", 3)];
+    [JsonIgnore] public int SpeakRate => SpeakSpeeds.FirstOrDefault(s => s.Id == SpeakSpeed, SpeakSpeeds[1]).Rate;
     /// <summary>Show Claude's short replies as a toast near the bottom of the screen.</summary>
     public bool ShowToasts { get; set; } = true;
     /// <summary>How long a toast stays in Do mode, 0.5 to 5 seconds. It stays longer while the mouse rests on it.</summary>
@@ -166,13 +212,19 @@ public sealed class AppSettings
     public double ToastSecondsFor(string mode) => mode switch { "teach" => ToastTeach, "ask" => ToastAsk, _ => ToastDo };
 
     /// <summary>A toast time as the settings allow it: half-second steps from 0.5 to 5, or 0 where allowed.</summary>
+    /// <summary>A shortcut in its tidy written form, or the fallback when it can't be read or used.</summary>
+    public static string CleanKeys(string? text, string fallback) =>
+        Input.KeyBinding.TryParse(text ?? "", out var b) && b.Problem() == null ? b.ToString() : fallback;
+
     public static double CleanToastTime(double v, double fallback, bool allowUntilNext) =>
         !double.IsFinite(v) ? fallback
         : v <= 0 ? (allowUntilNext ? UntilNextToast : fallback)
         : Math.Round(Math.Clamp(v, 0.5, 5) * 2) / 2;
     /// <summary>Show the words of a sentence while it is still being spoken (local speech model only).</summary>
     public bool LiveText { get; set; } = true;
-    public int WakeFollowUpSeconds { get; set; } = 8;
+    /// <summary>After a wake phrase, how long Claudive keeps listening without one. Each request, and each reply, starts the time again.</summary>
+    public int AwakeMinutes { get; set; } = 2;
+    public static readonly int[] AwakeChoices = [1, 2, 3, 4, 5, 10, 15, 20, 25, 30];
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -216,6 +268,25 @@ public sealed class AppSettings
         VoiceMode = OneOf(VoiceMode, "wake", "off", "push", "wake", "continuous");
         SttEngine = OneOf(SttEngine, "auto", "auto", "sherpa", "windows");
         ScreenshotMaxEdge = Math.Clamp(ScreenshotMaxEdge, 640, 2560);
+        // Before Action speed, the screenshot size was its own choice: the nearest speed takes its place.
+        if (ActionSpeed is null) ActionSpeed = ScreenshotSizeIndex(ScreenshotMaxEdge) switch { 0 => "fast", 2 => "deliberate", _ => "balanced" };
+        SetActionSpeed(ActionSpeed.Trim().ToLowerInvariant());
+        AfterTakeover = OneOf(AfterTakeover, "say", "say", "idle");
+        BeforeSending = OneOf(BeforeSending, "ask", "ask", "countdown");
+        CountdownSeconds = Math.Clamp(CountdownSeconds, CountdownChoices[0], CountdownChoices[^1]);
+        // Core to speed, so always on.
+        if (!SpeakSpeeds.Any(x => x.Id == SpeakSpeed)) SpeakSpeed = "normal";
+        AttachScreenToCommand = true;
+        QuickOpen = true;
+        AwakeMinutes = Math.Clamp(AwakeMinutes, 1, 30);
+        if (KeysVersion < 1)
+        {
+            // The old default (F9), or a plain "Shift" that never worked, becomes Left Shift or Right Shift.
+            if (PushToTalkKey is null || PushToTalkKey.Trim().ToLowerInvariant() is "f9" or "shift") PushToTalkKey = DefaultPushToTalk;
+            KeysVersion = 1;
+        }
+        PushToTalkKey = CleanKeys(PushToTalkKey, DefaultPushToTalk);
+        Hotkey = CleanKeys(Hotkey, DefaultHotkey);
         AvatarStyle = AvatarStyle == "3d" ? "3d" : "2d";
         AvatarTurn = Math.Clamp(AvatarTurn, 0, AvatarTurns - 1);
         if (string.IsNullOrWhiteSpace(Avatar) || Avatar.Any(c => !char.IsAsciiLetterOrDigit(c))) Avatar = "claudive";

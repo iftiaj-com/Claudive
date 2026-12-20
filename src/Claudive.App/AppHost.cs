@@ -56,7 +56,9 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
             IsConfirmPending = () => Confirm.Pending,
             IsPaused = () => Orchestrator.State == AgentState.Paused,
             IsMuted = () => _speaker.IsSpeaking,
+            SpokenText = () => _speaker.SpokenText,
         };
+        ApplyVoice();
 
         WireOrchestrator();
         WireBar();
@@ -68,7 +70,11 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
             _hooks = new InputHooks();
             _hooks.UserActivity += () => Orchestrator.UserTookOver();
             _hooks.DoubleEscape += () => { if (Orchestrator.IsBusy || Orchestrator.IsWatching || Orchestrator.State == AgentState.Paused) Stop(); };
+            _hooks.Escape += () => OnUi(() => { if (Confirm.CountingDown) AnswerQuestion(false, "pressed Esc"); });
             _hooks.PushToTalk += down => Voice.SetPushToTalk(down);
+            _hooks.PushToTalkCancelled += () => Voice.CancelPushToTalk();
+            _hooks.Hotkey += () => OnUi(Bar.RaiseHotkey);
+            _hooks.HotkeyBinding = Keys.Read(Settings.Hotkey);
             _hooks.Install();
         }
 
@@ -134,7 +140,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         });
         Orchestrator.ReplyDelta += delta => OnUi(() => Bar.AppendReply(delta));
         Orchestrator.UsageChanged += () => OnUi(RefreshUsage);
-        Orchestrator.SetupChanged += () => OnUi(() => Bar.ShowSetup(Orchestrator.SetupProblem));
+        Orchestrator.SetupChanged += () => { OnUi(() => Bar.ShowSetup(Orchestrator.SetupProblem)); _account?.RaiseChanged(); };
         Orchestrator.InputActive += active => { if (_hooks != null) _hooks.WatchUser = active && Settings.PauseOnUserInput; };
     }
 
@@ -212,10 +218,15 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         // Read the screen while the words are turned into text, so a spoken request does not wait for it.
         // Not while dictating or answering a question: those never need a look.
         Voice.SpeechEnded += () => { if (!Voice.Router.Dictating && !Confirm.Pending) Orchestrator.PrepareLook(); };
+        // Start a plain "open X" at the first pause, before the sentence is final.
+        Voice.Settling += soFar => { if (!Confirm.Pending && Voice.RequestSoFar(soFar) is { } req) Orchestrator.OpenEarly(req); };
+        // Speaking over Claudive's voice (or holding the talk key) silences it.
+        Voice.CutIn += () => _speaker.Silence();
         Voice.StopRequested += Stop;
         Voice.ResumeRequested += () => _ = Orchestrator.ResumeAsync();
         Voice.ConfirmAnswered += allow => OnUi(() => AnswerQuestion(allow, "said"));
-        Voice.Woke += () => OnUi(() => Bar.SetNote("Listening. Say what you need."));
+        Voice.Woke += () => OnUi(() => Bar.SetNote($"Listening for {Minutes(Settings.AwakeMinutes)}. Say what you need, or \u201Cgo to sleep\u201D."));
+        Voice.Slept += () => OnUi(() => Bar.SetNote("Sleeping. Say \u201CHey Claude\u201D to wake me."));
         Voice.AppCommand += key => OnUi(() => RunAppCommand(key));
         Voice.DictationChanged += on => OnUi(() =>
         {
@@ -324,7 +335,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
                 Note(arg switch
                 {
                     "off" => "Voice is off. Turn it on again from the mic button.",
-                    "push" => $"Push to talk: hold {Settings.PushToTalkKey} while you speak.",
+                    "push" => $"Push to talk: hold {Keys.Short(Settings.PushToTalkKey)} while you speak.",
                     "wake" => "Wake word: start with “Hey Claude”.",
                     _ => "Open mic: every sentence is sent.",
                 });
@@ -415,12 +426,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         bool ok = await Task.Run(() => Voice.SetMode(mode));
         Settings.VoiceMode = ok ? Voice.Mode : "off";
         if (save) TrySave();
-        int vk = 0;
-        if (Settings.VoiceMode == "push")
-        {
-            try { vk = KeyParser.ParseKey(Settings.PushToTalkKey); } catch (FormatException) { }
-        }
-        if (_hooks != null) _hooks.PushToTalkVk = vk;
+        if (_hooks != null) _hooks.PushToTalkBinding = Settings.VoiceMode == "push" ? Keys.Read(Settings.PushToTalkKey) : null;
         OnUi(() =>
         {
             Bar.RefreshLabels();
@@ -428,10 +434,17 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         });
     }
 
+    /// <summary>The reply voice and its speed, from Settings.</summary>
+    private void ApplyVoice()
+    {
+        _speaker.VoiceName = Settings.SpeakVoice;
+        _speaker.Rate = Settings.SpeakRate;
+    }
+
     private void OpenSettings()
     {
         bool wasCompact = Settings.Compact;
-        var window = new SettingsWindow(Settings, Voice.EngineName) { Topmost = Bar.Topmost || Orb.IsVisible };
+        var window = new SettingsWindow(Settings, Voice.EngineName, Account) { Topmost = Bar.Topmost || Orb.IsVisible };
         if (window.ShowDialog() != true) return;
         Bar.ApplyCaptureSetting();
         Orb.ApplyCaptureSetting();
@@ -440,26 +453,74 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         Toast.ApplyCaptureSetting();
         if (Settings.Compact != wasCompact) { if (Settings.Compact) Collapse(); else Expand(focus: false); }
         ApplyActing(Orchestrator.State is AgentState.Thinking or AgentState.Acting or AgentState.Confirming);
-        if (!Bar.RegisterHotkey()) Bar.SetNote($"The hotkey {Settings.Hotkey} is taken by another app.");
+        if (_hooks != null) _hooks.HotkeyBinding = Keys.Read(Settings.Hotkey);
+        ApplyVoice();
         Bar.RefreshLabels();
         RefreshUsage();
         _ = ApplyVoiceModeAsync(Settings.VoiceMode);
     }
 
-    /// <summary>Opens a terminal where the user signs in. Claudive never handles the sign-in itself.</summary>
+    private ClaudeAccountLink? _account;
+    private CancellationTokenSource? _signInWait;
+
+    /// <summary>The Claude account, for the Brain page: its state, sign in and sign out.</summary>
+    public ClaudeAccountLink Account => _account ??= new ClaudeAccountLink
+    {
+        Current = () => Orchestrator.Account,
+        SignIn = OpenLoginTerminal,
+        SignOut = async () =>
+        {
+            _signInWait?.Cancel();
+            await Orchestrator.SignOutAsync();
+            OnUi(() => Bar.SetNote("Signed out of Claude."));
+            _account?.RaiseChanged();
+        },
+        Waiting = () => _signInWait is { IsCancellationRequested: false },
+    };
+
+    /// <summary>
+    /// Opens Claude's own sign-in for Claudive's folder, in a terminal and the browser. Claudive never
+    /// handles the password. It then checks every few seconds and connects by itself once it is done.
+    /// </summary>
     private void OpenLoginTerminal()
     {
         string? claude = Orchestrator.ClaudePath ?? ClaudeCli.Locate(Settings);
         if (claude == null) { Bar.SetNote("The claude program was not found."); return; }
         try
         {
-            Process.Start(new ProcessStartInfo("cmd.exe", $"/k \"\"{claude}\" auth login\"") { UseShellExecute = true });
-            Bar.SetNote("Finish the sign-in in the terminal, then press Check again.");
+            ClaudeCli.StartLogin(claude, Settings.AllowApiKeyEnv);
+            Bar.SetNote("Finish signing in in your browser. Claudive connects by itself.");
         }
         catch (Exception ex)
         {
-            Bar.SetNote("The terminal could not be opened: " + ex.Message);
+            Bar.SetNote("The sign-in could not be opened: " + ex.Message);
+            return;
         }
+        _signInWait?.Cancel();
+        var wait = _signInWait = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        Account.RaiseChanged();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!wait.IsCancellationRequested)
+                {
+                    await Task.Delay(3000, wait.Token);
+                    var a = await ClaudeCli.GetAuthStatusAsync(claude, Settings.AllowApiKeyEnv, wait.Token);
+                    if (!a.LoggedIn) continue;
+                    await Orchestrator.CheckSetupAsync();
+                    Orchestrator.Log.Write("signed in to Claude");
+                    OnUi(() => Bar.SetNote("Connected to Claude."));
+                    break;
+                }
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                wait.Cancel();
+                _account?.RaiseChanged();
+            }
+        });
     }
 
     // ------------------------------------------------------------ overlays
@@ -512,6 +573,13 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         return await pending;
     }
 
+    public async Task<bool> CountdownAsync(string question, int seconds, CancellationToken ct)
+    {
+        if (AutoConfirm != null) return AutoConfirm("countdown: " + question);
+        var pending = await _ui.InvokeAsync(() => Confirm.Countdown(question, seconds, ct));
+        return await pending;
+    }
+
     public async ValueTask DisposeAsync()
     {
         _foregroundTimer.Stop();
@@ -526,4 +594,6 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         Toast.Close();
         await Orchestrator.DisposeAsync();
     }
+
+    private static string Minutes(int m) => m == 1 ? "1 minute" : $"{m} minutes";
 }

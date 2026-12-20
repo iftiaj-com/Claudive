@@ -147,6 +147,38 @@ public sealed class UiaReader : IDisposable
         catch { return null; }
     }
 
+    /// <summary>
+    /// True when some part of the window shows this text, false when none does, null when the
+    /// window did not answer in time. Used to wait for text on the PC instead of asking Claude.
+    /// </summary>
+    public bool? HasText(nint hwnd, string text, int timeoutMs)
+    {
+        if (hwnd == 0 || string.IsNullOrWhiteSpace(text)) return false;
+        if (Interlocked.Exchange(ref _busy, 1) == 1) return null;
+        string want = text.Trim();
+        var task = Task.Run(() =>
+        {
+            try
+            {
+                var root = _automation.FromHandle(hwnd);
+                var cache = new CacheRequest { AutomationElementMode = AutomationElementMode.None, TreeScope = TreeScope.Element };
+                cache.Add(_automation.PropertyLibrary.Element.Name);
+                using (cache.Activate())
+                {
+                    foreach (var el in root.FindAllDescendants())
+                    {
+                        try { if ((el.Properties.Name.ValueOrDefault ?? "").Contains(want, StringComparison.OrdinalIgnoreCase)) return true; }
+                        catch { }
+                    }
+                }
+                return false;
+            }
+            catch { return false; }
+            finally { Interlocked.Exchange(ref _busy, 0); }
+        });
+        return task.Wait(timeoutMs) ? task.Result : null;
+    }
+
     /// <summary>How much text the control with the keyboard holds, or null when that cannot be read.</summary>
     public int? FocusedTextLength()
     {

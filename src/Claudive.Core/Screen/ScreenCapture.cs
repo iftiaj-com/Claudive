@@ -103,6 +103,31 @@ public static class ScreenCapture
     }
 
     /// <summary>
+    /// The part of the screen that changed between two thumbs, in desktop pixels, or null when
+    /// almost nothing changed. Small changes such as a few typed letters may not show.
+    /// </summary>
+    public static Rectangle? ChangedArea(byte[] a, byte[] b, Rectangle bounds)
+    {
+        if (a.Length != b.Length || a.Length == 0) return bounds;
+        int w = ThumbSize.Width, h = a.Length / 4 / w;
+        int minX = w, minY = h, maxX = -1, maxY = -1, changed = 0;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int i = (y * w + x) * 4;
+                int d = Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]);
+                if (d <= 36) continue;
+                changed++;
+                if (x < minX) minX = x; if (x > maxX) maxX = x;
+                if (y < minY) minY = y; if (y > maxY) maxY = y;
+            }
+        if (changed < 3) return null;
+        double sx = (double)bounds.Width / w, sy = (double)bounds.Height / h;
+        return Rectangle.FromLTRB(bounds.Left + (int)(minX * sx), bounds.Top + (int)(minY * sy),
+            bounds.Left + (int)Math.Ceiling((maxX + 1) * sx), bounds.Top + (int)Math.Ceiling((maxY + 1) * sy));
+    }
+
+    /// <summary>
     /// Waits until the screen stops changing, instead of sleeping a fixed time.
     /// Returns the milliseconds waited.
     /// </summary>
