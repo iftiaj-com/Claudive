@@ -2,7 +2,7 @@
 
 > The app was called "ClaudeDive" before. On its first start under the new
 > name, the old data folder `%LOCALAPPDATA%\ClaudeDive` is moved to
-> `%LOCALAPPDATA%\Claudive`, so settings, usage, routines and logs carry over.
+> `%LOCALAPPDATA%\Claudive`, so settings, usage, tasks, memory and logs carry over.
 
 A Windows app that lets Claude work your PC from spoken or typed words. It runs on
 your Claude subscription: the app starts the `claude` program that is already
@@ -273,7 +273,7 @@ along.
 ## Settings and data
 
 Everything lives in `%LOCALAPPDATA%\Claudive\`: `settings.json`,
-`usage.json`, `routines.json`, `logs\`, `models\`. The folder can be moved with
+`usage.json`, `tasks.dat`, `memory.dat`, `personal.dat` (encrypted), `logs\`, `models\`. The folder can be moved with
 the `CLAUDIVE_DATA_DIR` environment variable.
 
 ## How it is built
@@ -283,7 +283,7 @@ the `CLAUDIVE_DATA_DIR` environment variable.
  typed text -----------------------------------+--> claude -p (stream-json)
                                                        |  tool calls (MCP, 127.0.0.1 only)
                                                        v
-                  look | act | open | windows | clipboard | annotate | say | confirm | routine
+                  look | act | open | windows | clipboard | annotate | say | confirm | task
                                                        |
                               safety gate (stop, user first, confirm, block list)
 ```
@@ -376,17 +376,33 @@ $env:CLAUDIVE_REAL_CLI = "1"; dotnet test tests/Claudive.Tests --filter RealCli
 - A bare "minimize", "bigger" or "smaller" now acts on the window or page in
   front. To shrink Claudive itself, say "minimize Claudive" or "orb mode".
 
-## Toasts
+## Captions (were "Toasts")
 
-- Claude's short replies show as a small toast near the bottom of the screen
-  the mouse is on. It has a close (×) button, and stays while the mouse rests
-  on it.
+- Claude's short replies show as a small caption. It has a close (×) button,
+  and stays while the mouse rests on it.
 - Say or type "close the message" (also "dismiss", "close the toast", "hide
   the message") to close it early.
-- Settings > Toasts: turn toasts on or off, and set how long they stay for
-  each mode. Do: 1 second. Teach: 5 seconds. Ask: 3 seconds. Each can be set
-  from 0.5 to 5 seconds; Teach and Ask can also stay "until the next toast".
-  Replies are always kept in the bar.
+- Settings > Captions:
+  - **Where they show:** near the bottom of the screen (the default), or next
+    to Claude's work: just below the spot it last clicked or drew on in the
+    last 20 seconds, else by the pointer.
+  - **Text size:** Normal, Large or Larger. **Text color:** White, Yellow,
+    Orange, Green or Blue. Say or type "make the captions bigger", "smaller
+    captions" or "make the captions yellow". A bare "make the text bigger" is
+    left to Claude, since it most likely means the page in front.
+  - How long they stay in each mode. Do: 1 second. Teach: 5 seconds. Ask: 3
+    seconds. Each can be set from 0.5 to 5 seconds; Teach and Ask can also
+    stay "until the next caption". Replies are always kept in the bar.
+
+## Drawings
+
+- Claude can circle, box, highlight, underline, point with an arrow, label,
+  and put numbered badges (1, 2, 3) on steps.
+- Each drawing has a small × at its top right that removes it. Say or type
+  "clear the drawings" to remove them all.
+- Settings > Appearance: the drawing color used when Claude picks none, how
+  long drawings stay (5, 10, 20 or 30 seconds, or until cleared), and the
+  glow ring that follows Claude's pointer while it works.
 
 ## Teach mode follows along
 
@@ -527,3 +543,40 @@ them. "Text Alma she won 20 ringgit" is sent as "You won 20 ringgit!", and
 "tell Sam I'll be late" as "I'll be late." Say "exactly" or "word for word"
 to send your words unchanged. The confirm question before sending shows the
 final text, so it can still be denied.
+
+## About you, Custom Instructions, Tasks and memory
+
+**About you** (Settings > Personalization): name, email sign-off and "How I write". Claude
+uses them when it writes messages and emails for you.
+
+**Custom Instructions** (Settings > Brain): things Claude should always do, one per line.
+The safety rules still come first.
+
+**Tasks** (Settings > Brain; were "Routines"). A task is a saved follow-up with one contact:
+
+- Name, voice triggers, platform (WhatsApp, Telegram, Gmail, Outlook, other), contact,
+  "Send from" account for email, why, and a short dated brief of what happened so far.
+- Say "create a task …" while Claude helps you, and it fills these in from the conversation
+  and the screen. Edit, turn off, run or delete a task in Settings.
+- Say a trigger to run it. Claude opens the platform, stops and asks you to sign in if it is
+  signed out, finds the contact, reads the recent messages on screen, writes the follow-up in
+  your voice and asks before sending. For email it opens Chrome as the profile signed in with
+  the "Send from" address and checks the sender before it asks. After sending it adds a line
+  to the brief.
+- Triggers match loosely, so a misheard word ("tabi" for "Tabby") still counts. When two
+  tasks are about as close, or the request says more than the trigger, it goes to Claude.
+- Tasks that are off do not trigger and are not sent to Claude.
+- Old routines move into tasks the first time this version starts, and the plain
+  `routines.json` is then removed.
+
+**Memory.** Each new conversation (after the follow-up window ends) starts with what was
+asked, done and said in the last 14 days, up to about 4,000 characters. Clear it in
+Settings > Brain.
+
+**Encryption and its limits.** Tasks, memory and About you are stored encrypted with Windows
+DPAPI, tied to your Windows account plus a key of Claudive's. Other Windows users, other PCs
+and tools that read files as plain text cannot read them. A program that runs as your own
+Windows user and calls the same Windows API with the same key could read them. DPAPI does not
+stop that. Memory keeps requests, replies and the steps taken, not Claude's private reasoning,
+which the claude program does not hand out. Claude reads only what is on screen; older
+messages need scrolling, which takes more steps.

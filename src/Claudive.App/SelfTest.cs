@@ -119,7 +119,7 @@ public static partial class SelfTest
 
             var list = await Rpc("tools/list");
             var names = list?["result"]?["tools"]?.AsArray().Select(t => (string?)t?["name"]).ToList() ?? [];
-            string[] expected = ["look", "act", "open", "wait", "watch", "windows", "clipboard", "annotate", "say", "confirm", "routine"];
+            string[] expected = ["look", "act", "open", "wait", "watch", "windows", "clipboard", "annotate", "say", "confirm", "task"];
             Add("all tools are listed", expected.All(names.Contains), string.Join(",", names));
 
             // ---- eyes
@@ -316,6 +316,76 @@ public static partial class SelfTest
                 File.WriteAllBytes(Path.Combine(outDir, "overlay.jpg"), ScreenCapture.ToJpeg(shot, 85));
             Add("annotate and say are accepted", !ann.IsError && !say.IsError, ann.Text + say.Text);
             settings.WorkMode = "do";
+
+            {
+                // ---- Phase B: new shapes, the × on a drawing (real click), "clear the drawings", the default color
+                settings.DrawColor = "green";
+                var nb = await Tool("annotate", $$"""{"shapes":[{"type":"underline","el":"{{note.Id}}","text":"Type here"},{"type":"number","el":"{{press.Id}}","text":"1"},{"type":"number","x":{{press.X + 140}},"y":{{press.Y}},"text":"2"}],"seconds":20}""");
+                await Task.Delay(600);
+                var ov = host.OverlaysForTest;
+                int groups = ov.Sum(o => o.MarkGroups);
+                var closer = ov.SelectMany(o => o.Closers).FirstOrDefault();
+                using (var shot = ScreenCapture.Capture(ScreenFrame.Create(0, ScreenCapture.MonitorBounds()[0], 1600)))
+                    File.WriteAllBytes(Path.Combine(outDir, "overlay-shapes.jpg"), ScreenCapture.ToJpeg(shot, 85));
+                bool xGone = false;
+                if (closer != null)
+                {
+                    var cp = closer.Button.PointToScreen(new System.Windows.Point(closer.Button.ActualWidth / 2, closer.Button.ActualHeight / 2));
+                    await Task.Run(() => host.Orchestrator.Input.Click((int)cp.X, (int)cp.Y, ClaudiveMouse.Left, 1, [], CancellationToken.None));
+                    await Task.Delay(400);
+                    xGone = ov.Sum(o => o.MarkGroups) == 0 && !ov.SelectMany(o => o.Closers).Any();
+                }
+                await Tool("annotate", $$"""{"shapes":[{"type":"circle","el":"{{press.Id}}"}],"seconds":20}""");
+                await Task.Delay(300);
+                int before = ov.Sum(o => o.MarkGroups);
+                bool phraseOk = Claudive.Core.Voice.VoiceRouter.AppCommandFor("Clear the drawings.") == "drawings";
+                host.ClearDrawings();
+                await Task.Delay(300);
+                bool cleared = ov.Sum(o => o.MarkGroups) == 0;
+                settings.DrawColor = "orange";
+                Add("drawings: underline and number shapes, × removes one on a real click, \"clear the drawings\" removes all",
+                    !nb.IsError && groups == 1 && closer != null && xGone && before == 1 && phraseOk && cleared,
+                    $"tool error {nb.IsError}, drawings {groups}, × shown {closer != null}, × click removed it {xGone}, again {before}, phrase {phraseOk}, cleared {cleared}");
+            }
+            {
+                // ---- Phase B: a caption next to Claude's work, then larger and yellow
+                var scr0 = ScreenCapture.MonitorBounds()[0];
+                settings.ToastDo = 5;
+                settings.CaptionPlace = "near";
+                var spot = new System.Drawing.Point(scr0.X + 420, scr0.Y + 300);
+                host.ShowClick(spot.X, spot.Y);
+                host.ShowCaption("Clicked Save. Your file is saved.", speak: false);
+                await Task.Delay(500);
+                var placed = host.Toast.Placed;
+                bool near = placed.Top > spot.Y && placed.Top - spot.Y < 120 && placed.Left <= spot.X && placed.Right > spot.X;
+                var area = System.Drawing.Rectangle.Intersect(scr0, new System.Drawing.Rectangle(spot.X - 120, spot.Y - 80, 760, 260));
+                using (var cb = ScreenCapture.CaptureScaled(area, area.Size)) File.WriteAllBytes(Path.Combine(outDir, "caption-near.jpg"), ScreenCapture.ToJpeg(cb, 90));
+                int normalHeight = placed.Height;
+
+                bool bigger = Claudive.Core.Voice.VoiceRouter.AppCommandFor("make the captions bigger") == "caption:bigger"
+                              && Claudive.Core.Voice.VoiceRouter.AppCommandFor("Make the captions yellow.") == "caption:color:yellow"
+                              && Claudive.Core.Voice.VoiceRouter.AppCommandFor("make the text bigger") == null;   // the page in front, not the captions
+                settings.CaptionSize = "larger";
+                settings.CaptionColor = "yellow";
+                host.ShowCaption("Clicked Save. Your file is saved.", speak: false);
+                await Task.Delay(500);
+                var placed2 = host.Toast.Placed;
+                area = System.Drawing.Rectangle.Intersect(scr0, new System.Drawing.Rectangle(spot.X - 120, spot.Y - 80, 900, 300));
+                using (var cb = ScreenCapture.CaptureScaled(area, area.Size)) File.WriteAllBytes(Path.Combine(outDir, "caption-large.jpg"), ScreenCapture.ToJpeg(cb, 90));
+                bool grew = placed2.Height > normalHeight;
+
+                settings.CaptionPlace = "bottom";
+                host.ShowCaption("Back at the bottom.", speak: false);
+                await Task.Delay(400);
+                bool bottom = host.Toast.Placed.Bottom > scr0.Bottom - 200;
+                host.Toast.Dismiss();
+                settings.CaptionSize = "normal";
+                settings.CaptionColor = "white";
+                settings.ToastDo = 1;
+                Add("captions: next to Claude's work, larger and yellow, phrases, back at the bottom",
+                    near && grew && bigger && bottom,
+                    $"spot {spot}, caption {placed}, near {near}; larger height {placed2.Height} vs {normalHeight}; phrases {bigger}; bottom {bottom}");
+            }
 
             // The bar can be kept out of captures. Compare its area with the setting on and off.
             // The strip sampled is the top of the orange Send button, which no dark app behind the bar looks like.
@@ -656,7 +726,29 @@ public static partial class SelfTest
                     SignOut = async () => { await Task.Delay(150); fakeAccount = new(false, "not signed in"); },
                     Waiting = () => fakeWaiting,
                 };
-                var sw = new SettingsWindow(settings, "test engine", fakeLink) { WindowStartupLocation = WindowStartupLocation.Manual, Left = 120, Top = 120, Height = 640, Topmost = true };
+                // Phase C: About you, Custom Instructions and Tasks, with stores in the test's own folder.
+                var testPersonal = new Claudive.Core.Memory.PersonalInfo { Name = "Sam", SignOff = "Best regards, Sam" };
+                if (host.Orchestrator.Tasks.Get("Follow up on Tabby Migration") == null)
+                    host.Orchestrator.Tasks.Save(new Claudive.Core.Memory.UserTask
+                    {
+                        Name = "Follow up on Tabby Migration", Triggers = ["follow up on tabby migration"], Platform = "whatsapp", Contact = "Mahim",
+                        Why = "Get the migration date confirmed", SoFar = "Dec 20: asked Mahim for the date. No reply yet.",
+                    });
+                if (host.Orchestrator.Tasks.Get("Weekly report") == null)
+                    host.Orchestrator.Tasks.Save(new Claudive.Core.Memory.UserTask
+                    {
+                        Name = "Weekly report", Triggers = ["send the weekly report"], Platform = "gmail", Contact = "someone@example.com",
+                        SendFrom = "me@example.com", Enabled = false,
+                    });
+                var personalLink = new PersonalLink
+                {
+                    Personal = testPersonal,
+                    PersonalPath = Path.Combine(outDir, "data", "personal-test.dat"),
+                    Tasks = host.Orchestrator.Tasks,
+                    Memory = host.Orchestrator.Memory,
+                    Run = _ => { },
+                };
+                var sw = new SettingsWindow(settings, "test engine", fakeLink, personalLink) { WindowStartupLocation = WindowStartupLocation.Manual, Left = 120, Top = 120, Height = 640, Topmost = true };
                 sw.Show();
                 await Task.Delay(400);
                 await Task.Delay(400);
@@ -679,13 +771,49 @@ public static partial class SelfTest
                     await Snap("ui-settings-voice-speech.jpg", Frame(sw));
                     FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault()?.ScrollToTop();
                 }
+                {
+                    // ---- Phase C pictures: About you, Custom Instructions, the Tasks list and its form
+                    sw.ShowPage("Personalization");
+                    await Task.Delay(300);
+                    await Snap("ui-settings-aboutyou.jpg", Frame(sw));
+                    var texts = FindAll<System.Windows.Controls.TextBlock>(sw).Select(t => t.Text).ToList();
+                    bool aboutRows = texts.Contains("About you") && texts.Contains("Sign-off") && texts.Contains("How I write")
+                                     && texts.Any(t => t.StartsWith("e.g. Short and friendly"));
+                    sw.ShowPage("Brain");
+                    await Task.Delay(300);
+                    var scroller = FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault();
+                    scroller?.ScrollToVerticalOffset(560);
+                    await Task.Delay(300);
+                    await Snap("ui-settings-instructions.jpg", Frame(sw));
+                    scroller?.ScrollToBottom();
+                    await Task.Delay(300);
+                    await Snap("ui-settings-tasks.jpg", Frame(sw));
+                    texts = FindAll<System.Windows.Controls.TextBlock>(sw).Select(t => t.Text).ToList();
+                    bool brainRows = texts.Contains("Custom Instructions") && texts.Contains("Tasks") && texts.Contains("Follow up on Tabby Migration")
+                                     && texts.Contains("Remember earlier conversations");
+                    var editBtn = FindAll<System.Windows.Controls.Button>(sw).FirstOrDefault(b => b.Content as string == "Edit");
+                    editBtn?.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    await Task.Delay(300);
+                    scroller?.ScrollToBottom();
+                    await Task.Delay(300);
+                    await Snap("ui-settings-task-edit.jpg", Frame(sw));
+                    texts = FindAll<System.Windows.Controls.TextBlock>(sw).Select(t => t.Text).ToList();
+                    bool form = texts.Contains("Edit task") && texts.Contains("Voice triggers") && texts.Contains("What happened so far") && texts.Contains("Send from");
+                    var cancelBtn = FindAll<System.Windows.Controls.Button>(sw).FirstOrDefault(b => b.Content as string == "Cancel" && b.IsVisible && !b.IsCancel);
+                    cancelBtn?.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    await Task.Delay(200);
+                    Add("settings: About you, Custom Instructions, memory and Tasks with its form", aboutRows && brainRows && form,
+                        $"about you {aboutRows}, brain rows {brainRows}, task form {form}");
+                    scroller?.ScrollToTop();
+                    sw.ShowPage("Voice");
+                }
                 foreach (var page in sw.PageNames.Skip(1))
                 {
                     sw.ShowPage(page);
                     await Task.Delay(300);
                     await Snap($"ui-settings-{page.ToLowerInvariant()}.jpg", Frame(sw));
                 }
-                sw.ShowPage("Toasts");
+                sw.ShowPage("Captions");
                 await Task.Delay(200);
                 foreach (var rb in FindAll<System.Windows.Controls.RadioButton>(sw))
                     if (rb.Content as string == "Teach") rb.IsChecked = true;
@@ -858,9 +986,16 @@ public static partial class SelfTest
             }
 
             // ---- other tools
-            var rt = await Tool("routine", """{"action":"save","name":"morning","steps":"Open the calendar. Open the mail app."}""");
-            var rg = await Tool("routine", """{"action":"get","name":"Morning"}""");
-            Add("routine: save and get", !rt.IsError && rg.Text.Contains("Open the calendar"), rg.Text);
+            var rt = await Tool("task", """{"action":"save","name":"Follow up on Tabby Migration","triggers":["follow up on tabby migration"],"platform":"whatsapp","contact":"Mahim","why":"Get the migration date confirmed","so_far":"Dec 20: asked Mahim for the date. No reply yet."}""");
+            var rg = await Tool("task", """{"action":"get","name":"follow up on tabby migration"}""");
+            var rn = await Tool("task", """{"action":"note","name":"Follow up on Tabby Migration","line":"Sent a reminder about the date."}""");
+            var saved = host.Orchestrator.Tasks.Get("Follow up on Tabby Migration");
+            var matched = host.Orchestrator.Tasks.Match("Hey Claude, follow up on tabi migration please");
+            string tasksFile = Claudive.Core.AppPaths.TasksFile;
+            bool sealedOnDisk = File.Exists(tasksFile) && !File.ReadAllText(tasksFile).Contains("Mahim");
+            Add("task: save, get, note, a misheard trigger matches, stored encrypted",
+                !rt.IsError && rg.Text.Contains("Contact: Mahim") && !rn.IsError && saved?.SoFar.Contains("Sent a reminder") == true && matched?.Id == saved?.Id && sealedOnDisk,
+                $"get: {FirstLines(rg.Text, 3)} | so far: {saved?.SoFar.Replace('\n', ' ')} | misheard match: {matched?.Name} | file has no plain text: {sealedOnDisk}");
 
             var wl = await Tool("windows", """{"action":"list"}""");
             Add("windows: list shows the practice window", wl.Text.Contains("Claudive TestPad") && !wl.Text.Contains("\"Claudive\" [Claudive]"), FirstLines(wl.Text, 4));

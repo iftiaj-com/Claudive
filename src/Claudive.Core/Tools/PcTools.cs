@@ -19,7 +19,7 @@ namespace Claudive.Core.Tools;
 /// </summary>
 public sealed class PcTools(
     AppSettings settings, InputDriver input, UiaReader uia, WindowManager windows,
-    SafetyGate gate, IAgentUi ui, Routines routines, ActionLog log)
+    SafetyGate gate, IAgentUi ui, Claudive.Core.Memory.TaskStore tasks, ActionLog log)
 {
     /// <summary>Cancelled when the user presses Stop.</summary>
     public Func<CancellationToken> StopToken { get; set; } = () => CancellationToken.None;
@@ -158,6 +158,7 @@ public sealed class PcTools(
             {"type":"object","required":["target"],"properties":{
               "target":{"type":"string"},
               "args":{"type":"string","description":"Optional arguments, for example a file to open with the app."},
+              "account":{"type":"string","description":"An email address. Opens Chrome as the profile signed in with it, and Google pages (Gmail) as that account. Use it for a task's Send from account."},
               "then":{"type":"array","maxItems":25,"description":"Optional type, key and wait steps to run in the new window.","items":{"type":"object","required":["do"],"properties":{
                 "do":{"type":"string","enum":["type","key","wait"]},"text":{"type":"string"},"keys":{"type":"string"},"ms":{"type":"integer"}
               }}},
@@ -216,17 +217,19 @@ public sealed class PcTools(
         server.Register(new McpTool("annotate",
             "Draw on the screen to show the user something, without clicking. Shapes: " +
             "{\"type\":\"circle\",\"x\":..,\"y\":..,\"r\":30} or {\"type\":\"circle\",\"el\":\"e4\"}; {\"type\":\"box\",\"x\":..,\"y\":..,\"w\":..,\"h\":..} or with \"el\"; " +
-            "{\"type\":\"arrow\",\"from\":[x,y],\"to\":[x,y]}; {\"type\":\"label\",\"x\":..,\"y\":..,\"text\":\"...\"}; {\"type\":\"highlight\",...} like box. " +
-            "Any shape may carry \"text\" and \"color\" (orange, red, green, blue, yellow). Coordinates are screenshot pixels.",
+            "{\"type\":\"arrow\",\"from\":[x,y],\"to\":[x,y]}; {\"type\":\"label\",\"x\":..,\"y\":..,\"text\":\"...\"}; {\"type\":\"highlight\",...} like box; " +
+            "{\"type\":\"underline\",...} like box, a line under it; {\"type\":\"number\",\"x\":..,\"y\":..,\"text\":\"2\"} or with \"el\", a numbered badge for steps. " +
+            "Any shape may carry \"text\" and \"color\" (orange, red, green, blue, yellow); leave color out to use the user's chosen color. " +
+            "Each drawing gets an × the user can click to remove it. Coordinates are screenshot pixels.",
             Schema("""
             {"type":"object","required":["shapes"],"properties":{
               "shapes":{"type":"array","items":{"type":"object","required":["type"],"properties":{
-                "type":{"type":"string","enum":["circle","box","arrow","label","highlight"]},
+                "type":{"type":"string","enum":["circle","box","arrow","label","highlight","underline","number"]},
                 "el":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"},"r":{"type":"number"},
                 "from":{"type":"array","items":{"type":"number"}},"to":{"type":"array","items":{"type":"number"}},
                 "text":{"type":"string"},"color":{"type":"string"}
               }}},
-              "seconds":{"type":"number","description":"How long the shapes stay. Default 10."},
+              "seconds":{"type":"number","description":"How long the shapes stay. Leave it out to use the user's setting."},
               "clear":{"type":"boolean","description":"Remove earlier shapes first. Default true."}
             }}
             """), AnnotateAsync));
@@ -250,15 +253,25 @@ public sealed class PcTools(
             }}
             """), ConfirmAsync));
 
-        server.Register(new McpTool("routine",
-            "Named routines the user asked you to remember. Actions: list, get, save (name + steps as plain text instructions), delete.",
+        server.Register(new McpTool("task",
+            "The user's saved tasks (Settings > Brain > Tasks). Actions: list; get (by name); save (a new task, or an update when id is given; " +
+            "fill in every field you know from the conversation and the screen); note (add a dated line to what happened so far, after you run a task); delete. " +
+            "A task is a follow-up with one contact on one platform, or plain steps.",
             Schema("""
             {"type":"object","required":["action"],"properties":{
-              "action":{"type":"string","enum":["list","get","save","delete"]},
-              "name":{"type":"string"},
-              "steps":{"type":"string"}
+              "action":{"type":"string","enum":["list","get","save","note","delete"]},
+              "id":{"type":"string"},
+              "name":{"type":"string","description":"Short, like the user said it: Follow up on Tabby Migration."},
+              "triggers":{"type":"array","items":{"type":"string"},"description":"Phrases the user will say to start it. Include the name as said."},
+              "platform":{"type":"string","enum":["whatsapp","telegram","gmail","outlook","other",""]},
+              "contact":{"type":"string","description":"One person or group, and how to find them: the chat name, phone number or email address."},
+              "send_from":{"type":"string","description":"The user's own email account to send from, when it is an email task."},
+              "why":{"type":"string","description":"The goal, in one sentence."},
+              "so_far":{"type":"string","description":"A short dated brief of what has happened: what was sent, what they replied, what is still open."},
+              "steps":{"type":"string","description":"Extra steps or notes, as plain instructions."},
+              "line":{"type":"string","description":"For note: one short line about this run, for example: Sent a reminder about the migration date."}
             }}
-            """), RoutineAsync));
+            """), TaskAsync));
     }
 
     private static JsonObject Schema(string json) => (JsonObject)JsonNode.Parse(json)!;
@@ -695,6 +708,20 @@ public sealed class PcTools(
         var before = windows.Foreground();
         var (startFile, startArgs, startLabel, guessNote) = ResolveOpen(target, arguments);
         _openNote = guessNote;
+        if (JsonUtil.Str(args["account"]) is { Length: > 3 } account && account.Contains('@'))
+        {
+            // Chrome as the profile signed in with this account; Gmail as this account.
+            if (ChromeProfiles.ChromePath() is not { } chrome) return ToolResult.Error("Chrome is not installed, so the account cannot be picked by profile. Open the browser and check the account shown before sending.");
+            string url = target.Contains("://") ? target : target.Contains("gmail", StringComparison.OrdinalIgnoreCase) ? "https://mail.google.com/mail/" : target;
+            url = ChromeProfiles.WithAccount(url, account);
+            var profile = ChromeProfiles.ForEmail(account);
+            startFile = chrome;
+            startArgs = (profile != null ? $"--profile-directory=\"{profile.Folder}\" " : "") + (url.Contains("://") ? $"\"{url}\"" : "");
+            startLabel = "Chrome";
+            _openNote = profile != null
+                ? $"Opened Chrome as the profile \"{profile.Name}\", which is signed in as {account}."
+                : $"No Chrome profile is signed in as {account} as its main account, so Chrome opened in the last used profile with that account asked for. Check the account shown on screen; if it is not {account}, stop and ask the user to sign in to it in Chrome.";
+        }
 
         try
         {
@@ -1012,7 +1039,16 @@ public sealed class PcTools(
                     shapes.Add(new Annotation("label", new Rectangle(p.X, p.Y, 1, 1), null, text ?? "", color));
                     break;
                 }
-                case "box" or "highlight":
+                case "number":
+                {
+                    Point p;
+                    if (el != null) p = new Point(el.Bounds.Left, el.Bounds.Top + el.Bounds.Height / 2);
+                    else if (x != null && y != null) p = frame.ToPhysical(x.Value, y.Value);
+                    else return Task.FromResult(ToolResult.Error("number needs x and y, or el."));
+                    shapes.Add(new Annotation("number", new Rectangle(p.X, p.Y, 1, 1), null, text ?? (shapes.Count(a => a.Type == "number") + 1).ToString(), color));
+                    break;
+                }
+                case "box" or "highlight" or "underline":
                 {
                     Rectangle bounds;
                     if (el != null) bounds = Rectangle.Inflate(el.Bounds, 4, 4);
@@ -1027,10 +1063,12 @@ public sealed class PcTools(
             }
         }
 
-        double seconds = Math.Clamp(JsonUtil.Num(args["seconds"]) ?? 10, 1, 120);
+        // The user's setting when Claude does not say; 0 there means "until cleared" (an hour at most).
+        bool untilCleared = JsonUtil.Num(args["seconds"]) == null && settings.DrawSeconds == 0;
+        double seconds = untilCleared ? 3600 : Math.Clamp(JsonUtil.Num(args["seconds"]) ?? settings.DrawSeconds, 1, 120);
         ui.ShowAnnotations(shapes, seconds, JsonUtil.Bool(args["clear"]) ?? true);
         Activity?.Invoke($"draw {shapes.Count} mark{(shapes.Count == 1 ? "" : "s")} on screen");
-        return Task.FromResult(ToolResult.Text($"Drew {shapes.Count} shape(s). They stay for {seconds:0} seconds."));
+        return Task.FromResult(ToolResult.Text($"Drew {shapes.Count} shape(s). " + (untilCleared ? "They stay until the user clears them." : $"They stay for {seconds:0} seconds.")));
     }
 
     private Task<ToolResult> SayAsync(JsonObject args, CancellationToken ct)
@@ -1301,29 +1339,60 @@ public sealed class PcTools(
 
     private static string Minutes(double m) => Math.Round(m) == 1 ? "1 minute" : $"{m:0} minutes";
 
-    private Task<ToolResult> RoutineAsync(JsonObject args, CancellationToken ct)
+    private Task<ToolResult> TaskAsync(JsonObject args, CancellationToken ct)
     {
         string action = (JsonUtil.Str(args["action"]) ?? "list").ToLowerInvariant();
         string name = (JsonUtil.Str(args["name"]) ?? "").Trim();
+        string id = (JsonUtil.Str(args["id"]) ?? "").Trim();
+        var existing = id.Length > 0 ? tasks.Get(id) : name.Length > 0 && action != "save" ? tasks.Get(name) : null;
         switch (action)
         {
             case "list":
-                var names = routines.Names();
-                return Task.FromResult(ToolResult.Text(names.Count == 0 ? "No routines are saved." : "Saved routines: " + string.Join(", ", names)));
+                var all = tasks.All();
+                return Task.FromResult(ToolResult.Text(all.Count == 0 ? "No tasks are saved." :
+                    "Saved tasks:\n" + string.Join("\n", all.Select(t => $"- {t.Name} (id {t.Id}{(t.Enabled ? "" : ", off")}{(t.Platform.Length > 0 ? ", " + Claudive.Core.Memory.UserTask.PlatformName(t.Platform) : "")}{(t.Contact.Length > 0 ? ", with " + t.Contact : "")})"))));
             case "get":
-                return Task.FromResult(routines.Get(name) is { } steps
-                    ? ToolResult.Text($"Routine \"{name}\":\n{steps}")
-                    : ToolResult.Error($"No routine is called \"{name}\"."));
+                if (existing == null) return Task.FromResult(ToolResult.Error($"No task is called \"{name}{id}\"."));
+                if (!existing.Enabled) return Task.FromResult(ToolResult.Error($"The task \"{existing.Name}\" is turned off in Settings. Tell the user."));
+                return Task.FromResult(ToolResult.Text($"id {existing.Id}\n" + existing.Describe()));
             case "save":
-                string body = JsonUtil.Str(args["steps"]) ?? "";
-                if (name.Length == 0 || body.Length == 0) return Task.FromResult(ToolResult.Error("save needs name and steps."));
-                routines.Save(name, body);
-                Activity?.Invoke($"save routine \"{name}\"");
-                return Task.FromResult(ToolResult.Text($"Saved routine \"{name}\"."));
+            {
+                var t = existing ?? (name.Length > 0 ? tasks.All().FirstOrDefault(x => x.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) : null) ?? new Claudive.Core.Memory.UserTask();
+                if (name.Length > 0) t.Name = name;
+                if (t.Name.Length == 0) return Task.FromResult(ToolResult.Error("save needs a name."));
+                if (args["triggers"] is JsonArray trig) t.Triggers = trig.Select(n => n?.ToString() ?? "").ToList();
+                if (!t.Triggers.Any(x => x.Equals(t.Name, StringComparison.OrdinalIgnoreCase))) t.Triggers.Insert(0, t.Name);
+                if (JsonUtil.Str(args["platform"]) is { } pl) t.Platform = pl.ToLowerInvariant();
+                if (JsonUtil.Str(args["contact"]) is { } c) t.Contact = c.Trim();
+                if (JsonUtil.Str(args["send_from"]) is { } f) t.SendFrom = f.Trim();
+                if (JsonUtil.Str(args["why"]) is { } w) t.Why = w.Trim();
+                if (JsonUtil.Str(args["so_far"]) is { } sf) t.SoFar = sf.Trim();
+                if (JsonUtil.Str(args["steps"]) is { } st) t.Steps = st.Trim();
+                tasks.Save(t);
+                Activity?.Invoke($"save task \"{Trim(t.Name, 40)}\"");
+                log.Write("task saved: " + Trim(t.Name, 60));
+                return Task.FromResult(ToolResult.Text($"Saved task \"{t.Name}\" (id {t.Id}). The user can change it in Settings > Brain > Tasks.\n" + t.Describe()));
+            }
+            case "note":
+            {
+                if (existing == null) return Task.FromResult(ToolResult.Error("note needs the task's id or name."));
+                string line = (JsonUtil.Str(args["line"]) ?? "").Trim();
+                if (line.Length == 0) return Task.FromResult(ToolResult.Error("note needs a line."));
+                existing.SoFar = (existing.SoFar + $"\n{DateTime.Now:MMM d}: {line}").Trim();
+                // Keep the brief short: the last 12 lines.
+                var lines = existing.SoFar.Split('\n');
+                if (lines.Length > 12) existing.SoFar = string.Join("\n", lines[^12..]);
+                existing.LastRun = DateTime.Now;
+                tasks.Save(existing);
+                return Task.FromResult(ToolResult.Text($"Noted on \"{existing.Name}\"."));
+            }
             case "delete":
-                return Task.FromResult(routines.Delete(name) ? ToolResult.Text($"Deleted \"{name}\".") : ToolResult.Error($"No routine is called \"{name}\"."));
+                if (existing == null) return Task.FromResult(ToolResult.Error($"No task is called \"{name}{id}\"."));
+                tasks.Delete(existing.Id);
+                Activity?.Invoke($"delete task \"{Trim(existing.Name, 40)}\"");
+                return Task.FromResult(ToolResult.Text($"Deleted \"{existing.Name}\"."));
             default:
-                return Task.FromResult(ToolResult.Error("action must be list, get, save or delete."));
+                return Task.FromResult(ToolResult.Error("action must be list, get, save, note or delete."));
         }
     }
 

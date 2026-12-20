@@ -40,6 +40,10 @@ public static class AppPaths
     public static string SettingsFile => Path.Combine(DataDir, "settings.json");
     public static string UsageFile => Path.Combine(DataDir, "usage.json");
     public static string RoutinesFile => Path.Combine(DataDir, "routines.json");
+    /// <summary>Tasks, memory and About you: encrypted for this Windows user (see SecureFile).</summary>
+    public static string TasksFile => Path.Combine(DataDir, "tasks.dat");
+    public static string MemoryFile => Path.Combine(DataDir, "memory.dat");
+    public static string PersonalFile => Path.Combine(DataDir, "personal.dat");
     public static string LogsDir => Sub("logs");
     public static string ModelsDir => Sub("models");
     /// <summary>Working folder handed to the claude CLI, so its project state stays out of the way.</summary>
@@ -208,6 +212,37 @@ public sealed class AppSettings
 
     public const double UntilNextToast = 0;
 
+    // ---- captions (Claude's short replies on screen) and drawings
+    /// <summary>bottom (near the bottom of the screen) | near (next to where Claude is working)</summary>
+    public string CaptionPlace { get; set; } = "bottom";
+    /// <summary>normal | large | larger</summary>
+    public string CaptionSize { get; set; } = "normal";
+    /// <summary>white | yellow | orange | green | blue</summary>
+    public string CaptionColor { get; set; } = "white";
+    public static readonly (string Id, string Name, double Size)[] CaptionSizes = [("normal", "Normal", 13.5), ("large", "Large", 16.5), ("larger", "Larger", 20)];
+    public static readonly (string Id, string Name, string Hex)[] CaptionColors =
+        [("white", "White", "#F5F4EF"), ("yellow", "Yellow", "#F2D46B"), ("orange", "Orange", "#F0A07E"), ("green", "Green", "#8FD18A"), ("blue", "Blue", "#8DBEF0")];
+    [JsonIgnore] public double CaptionFontSize => CaptionSizes.FirstOrDefault(x => x.Id == CaptionSize, CaptionSizes[0]).Size;
+    [JsonIgnore] public string CaptionHex => CaptionColors.FirstOrDefault(x => x.Id == CaptionColor, CaptionColors[0]).Hex;
+
+    /// <summary>One size step up (+1) or down (-1). False when it is already at the end.</summary>
+    public bool StepCaptionSize(int direction)
+    {
+        int i = Math.Max(0, Array.FindIndex(CaptionSizes, x => x.Id == CaptionSize));
+        int next = Math.Clamp(i + Math.Sign(direction), 0, CaptionSizes.Length - 1);
+        CaptionSize = CaptionSizes[next].Id;
+        return next != i;
+    }
+
+    /// <summary>The color of Claude's drawings when it names none: orange | red | yellow | green | blue</summary>
+    public string DrawColor { get; set; } = "orange";
+    public static readonly (string Id, string Name)[] DrawColors = [("orange", "Orange"), ("red", "Red"), ("yellow", "Yellow"), ("green", "Green"), ("blue", "Blue")];
+    /// <summary>How long drawings stay, in seconds, when Claude does not say. 0 means until they are cleared.</summary>
+    public int DrawSeconds { get; set; } = 10;
+    public static readonly int[] DrawChoices = [5, 10, 20, 30, 0];
+    /// <summary>The ring that follows the pointer while Claude works.</summary>
+    public bool PointerGlow { get; set; } = true;
+
     /// <summary>The toast time for a mode, in seconds; 0 means it stays until the next toast or a close.</summary>
     public double ToastSecondsFor(string mode) => mode switch { "teach" => ToastTeach, "ask" => ToastAsk, _ => ToastDo };
 
@@ -276,6 +311,11 @@ public sealed class AppSettings
         CountdownSeconds = Math.Clamp(CountdownSeconds, CountdownChoices[0], CountdownChoices[^1]);
         // Core to speed, so always on.
         if (!SpeakSpeeds.Any(x => x.Id == SpeakSpeed)) SpeakSpeed = "normal";
+        if (CaptionPlace is not ("bottom" or "near")) CaptionPlace = "bottom";
+        if (!CaptionSizes.Any(x => x.Id == CaptionSize)) CaptionSize = "normal";
+        if (!CaptionColors.Any(x => x.Id == CaptionColor)) CaptionColor = "white";
+        if (!DrawColors.Any(x => x.Id == DrawColor)) DrawColor = "orange";
+        if (!DrawChoices.Contains(DrawSeconds)) DrawSeconds = 10;
         AttachScreenToCommand = true;
         QuickOpen = true;
         AwakeMinutes = Math.Clamp(AwakeMinutes, 1, 30);

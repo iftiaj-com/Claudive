@@ -93,20 +93,46 @@ public sealed class ToastWindow : Window
             Native.SetWindowDisplayAffinity(_hwnd, _settings.HideFromCapture ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE);
     }
 
-    /// <summary>Shows the text near the bottom of the given screen area (real pixels), for the time set in Settings.</summary>
-    public void Show(string text, System.Drawing.Rectangle screen)
+    /// <summary>
+    /// Shows the text for the time set in Settings: near the bottom of the given screen area (real
+    /// pixels), or next to <paramref name="near"/> (where Claude is working) when that is given.
+    /// </summary>
+    public void Show(string text, System.Drawing.Rectangle screen, System.Drawing.Point? near = null)
     {
         if (!_settings.ShowToasts || string.IsNullOrWhiteSpace(text)) return;
         _text.Text = text.Trim();
+        _text.FontSize = _settings.CaptionFontSize;
+        _text.MaxWidth = _settings.CaptionFontSize > 15 ? 680 : 560;
+        _text.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(_settings.CaptionHex));
         if (!IsVisible) Show();
         UpdateLayout();
         // Place it by real pixels, so it lands right on any monitor and at any display scaling.
         var dpi = VisualTreeHelper.GetDpi(this);
         double w = ActualWidth * dpi.DpiScaleX, h = ActualHeight * dpi.DpiScaleY;
-        int x = (int)(screen.X + (screen.Width - w) / 2);
-        int y = (int)(screen.Bottom - h - 70 * dpi.DpiScaleY);
+        var (x, y) = Place(screen, w, h, near, dpi.DpiScaleY);
         Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, x, y, 0, 0, Native.SWP_NOACTIVATE | Native.SWP_NOSIZE);
+        Placed = new System.Drawing.Rectangle(x, y, (int)w, (int)h);
         Restart();
+    }
+
+    /// <summary>Where the toast was put last, in real pixels (for the self-test).</summary>
+    internal System.Drawing.Rectangle Placed { get; private set; }
+
+    /// <summary>
+    /// The top-left corner in real pixels. Next to a point: just below and to the right of it, so the
+    /// spot itself stays in view; above it when there is no room below; always inside the screen.
+    /// </summary>
+    internal static (int X, int Y) Place(System.Drawing.Rectangle screen, double w, double h, System.Drawing.Point? near, double scale)
+    {
+        if (near is not { } p || !screen.Contains(p))
+            return ((int)(screen.X + (screen.Width - w) / 2), (int)(screen.Bottom - h - 70 * scale));
+        double gap = 26 * scale;
+        double x = p.X - 20 * scale;
+        double y = p.Y + gap;
+        if (y + h > screen.Bottom - 8 * scale) y = p.Y - gap - h;
+        x = Math.Clamp(x, screen.X + 8 * scale, Math.Max(screen.X + 8 * scale, screen.Right - w - 8 * scale));
+        y = Math.Clamp(y, screen.Y + 8 * scale, Math.Max(screen.Y + 8 * scale, screen.Bottom - h - 8 * scale));
+        return ((int)x, (int)y);
     }
 
     private void Restart()

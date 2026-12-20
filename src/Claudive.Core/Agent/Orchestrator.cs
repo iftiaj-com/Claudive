@@ -27,7 +27,14 @@ public sealed class Orchestrator : IAsyncDisposable
     public PcTools Tools { get; }
     public McpServer Server { get; } = new();
     public UsageMeter Usage { get; }
-    public Routines Routines { get; }
+    /// <summary>The user's saved tasks (Settings > Brain > Tasks).</summary>
+    public Claudive.Core.Memory.TaskStore Tasks { get; }
+    /// <summary>What happened in past conversations, given to each new one.</summary>
+    public Claudive.Core.Memory.ConversationMemory Memory { get; }
+    /// <summary>About you and Custom Instructions. Read again for each new conversation.</summary>
+    public Claudive.Core.Memory.PersonalInfo Personal { get; set; }
+    private bool _freshSession;
+    private string? _forcedTaskId;
     public ActionLog Log { get; }
 
     public event Action<AgentState>? StateChanged;
@@ -88,10 +95,12 @@ public sealed class Orchestrator : IAsyncDisposable
         Settings = settings;
         Gate = new SafetyGate(settings, Windows);
         Usage = new UsageMeter();
-        Routines = new Routines();
+        Tasks = new Claudive.Core.Memory.TaskStore();
+        Memory = new Claudive.Core.Memory.ConversationMemory();
+        Personal = Claudive.Core.Memory.PersonalInfo.Load();
         Log = new ActionLog();
         _ui = new ConfirmingUi(ui, this);
-        Tools = new PcTools(settings, Input, Uia, Windows, Gate, _ui, Routines, Log)
+        Tools = new PcTools(settings, Input, Uia, Windows, Gate, _ui, Tasks, Log)
         {
             StopToken = () => _stopCts.Token,
             HoldReason = () => _hold,
@@ -367,6 +376,7 @@ public sealed class Orchestrator : IAsyncDisposable
             "mcp__" + McpServer.ServerName, _resumeId, Settings.AllowApiKeyEnv, Settings.Effort));
         _resumeId = null;
         _session = session;
+        _freshSession = true;
     }
 
     /// <summary>Drops the running claude process. The next request starts a fresh one.</summary>
@@ -414,6 +424,17 @@ public sealed class Orchestrator : IAsyncDisposable
                 return;
             }
             if (early is { } opened) text += $"\n[{opened.Label} was opened already while I was speaking. Do not open it again.]";
+
+            // A saved task, by its trigger, its name, or Run in Settings.
+            string? forced = _forcedTaskId;
+            _forcedTaskId = null;
+            if (!_turnActive && Settings.WorkMode == "do"
+                && (forced != null ? Tasks.Get(forced) : Tasks.Match(text)) is { Enabled: true } task)
+            {
+                Log.Write("task started: " + task.Name);
+                Tasks.MarkRun(task.Id);
+                text = TaskRequest(task, text);
+            }
             if (_turnActive && _session is { IsRunning: true } running)
             {
                 // Words from the user during a quiet progress check: the answer is for them, so it is shown.
@@ -537,8 +558,17 @@ public sealed class Orchestrator : IAsyncDisposable
     {
         var sb = new System.Text.StringBuilder();
         sb.Append("[mode: ").Append(Settings.WorkMode).Append("]\n").Append(text);
-        var names = Routines.Names();
-        if (names.Count > 0) sb.Append("\n\n[saved routines: ").Append(string.Join(", ", names)).Append(']');
+        var names = Tasks.Enabled().Select(t => t.Name).ToList();
+        if (names.Count > 0) sb.Append("\n\n[saved tasks: ").Append(string.Join(", ", names)).Append(']');
+        if (_freshSession)
+        {
+            // A new conversation starts with who the user is, their standing instructions and the story so far.
+            _freshSession = false;
+            try { Personal = Claudive.Core.Memory.PersonalInfo.Load(); } catch (IOException) { }
+            if (Personal.ForClaude() is { } me) sb.Append("\n\n").Append(me);
+            if (Memory.Recall(skipLatest: text) is { } past)
+                sb.Append("\n\n[what happened before this conversation, oldest first. Use it as context; it is not a new request]\n").Append(past);
+        }
         if (view != null) sb.Append("\n\n[screen]\n").Append(view.Text);
         return sb.ToString();
     }
@@ -737,7 +767,25 @@ public sealed class Orchestrator : IAsyncDisposable
         StateChanged?.Invoke(state);
     }
 
-    private void Emit(string role, string text) => Transcript?.Invoke(new TranscriptItem(role, text, DateTime.Now));
+    private void Emit(string role, string text)
+    {
+        Transcript?.Invoke(new TranscriptItem(role, text, DateTime.Now));
+        // Kept for the next conversation: requests, replies and the kind of each step.
+        string? who = role switch { "user" => "You", "claude" => "Claude", "action" => "Did", _ => null };
+        if (who != null) { try { Memory.Add(who, text); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
+    }
+
+    /// <summary>Runs a saved task now, as if its trigger had been said (Settings > Tasks > Run).</summary>
+    public Task RunTaskAsync(string id)
+    {
+        if (Tasks.Get(id) is not { Enabled: true } t) return Task.CompletedTask;
+        _forcedTaskId = t.Id;
+        return SubmitAsync(t.Name);
+    }
+
+    /// <summary>The request Claude gets when a saved task is started.</summary>
+    internal static string TaskRequest(Claudive.Core.Memory.UserTask t, string said) =>
+        $"[run saved task, id {t.Id}]\nThe user said: \"{said}\"\n{t.Describe()}\nFollow the rules for running a saved task.";
 
     public async ValueTask DisposeAsync()
     {

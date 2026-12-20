@@ -164,6 +164,17 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
         Add("toast:close", "close the message", "close message", "close the toast", "close toast", "dismiss", "dismiss it", "dismiss that",
             "dismiss the message", "dismiss the toast", "hide the message", "hide the toast", "close the notification", "close the popup", "close the pop up",
             "close the caption", "clear the message", "close that message", "close this message", "remove the message", "got it thanks");
+        // Captions: only phrasings that name captions or "your" text. "Make the text bigger" alone is
+        // most likely about the page in front (zoom), so it goes to Claude.
+        foreach (var w in new[] { "captions", "caption", "your text", "the captions", "the caption", "caption text", "the caption text", "your captions" })
+        {
+            Add("caption:bigger", $"make {w} bigger", $"make {w} larger", $"bigger {w}", $"larger {w}", $"increase {w} size", $"{w} bigger");
+            Add("caption:smaller", $"make {w} smaller", $"smaller {w}", $"{w} smaller", $"decrease {w} size");
+            foreach (var c in new[] { "white", "yellow", "orange", "green", "blue" })
+                Add("caption:color:" + c, $"make {w} {c}", $"{c} {w}", $"turn {w} {c}", $"change {w} to {c}", $"{w} {c}");
+        }
+        Add("drawings", "clear the drawings", "clear drawings", "clear the drawing", "remove the drawings", "remove the drawing", "erase the drawings",
+            "clear the marks", "remove the marks", "clear your drawings", "clear the annotations", "remove the annotations", "clear the screen drawings", "hide the drawings");
         Add("newsession", "new session", "start a new session", "fresh session", "start fresh", "start over");
         Add("pin", "pin it", "pin the bar", "always on top", "keep on top");
         Add("unpin", "unpin", "unpin it", "unpin the bar", "not on top");

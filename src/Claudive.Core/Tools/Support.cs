@@ -23,48 +23,6 @@ public interface IAgentUi
 /// <summary>A screenshot plus a text summary of the screen, ready to send to Claude.</summary>
 public sealed record Observation(string Text, byte[] Jpeg, ScreenFrame Frame, nint ForegroundHandle = 0);
 
-/// <summary>Named tasks the user asked Claudive to remember.</summary>
-public sealed class Routines
-{
-    private readonly string _path;
-    private readonly object _lock = new();
-    private Dictionary<string, string> _items;
-
-    public Routines(string? path = null)
-    {
-        _path = path ?? AppPaths.RoutinesFile;
-        try
-        {
-            _items = File.Exists(_path)
-                ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(_path)) ?? new()
-                : new();
-        }
-        catch { _items = new(); }
-        _items = new Dictionary<string, string>(_items, StringComparer.OrdinalIgnoreCase);
-    }
-
-    public IReadOnlyList<string> Names() { lock (_lock) return _items.Keys.OrderBy(k => k).ToList(); }
-    public string? Get(string name) { lock (_lock) return _items.GetValueOrDefault(name.Trim()); }
-
-    public void Save(string name, string steps)
-    {
-        lock (_lock) { _items[name.Trim()] = steps; Persist(); }
-    }
-
-    public bool Delete(string name)
-    {
-        lock (_lock)
-        {
-            bool removed = _items.Remove(name.Trim());
-            if (removed) Persist();
-            return removed;
-        }
-    }
-
-    private void Persist() =>
-        File.WriteAllText(_path, JsonSerializer.Serialize(_items, new JsonSerializerOptions { WriteIndented = true }));
-}
-
 /// <summary>
 /// A plain text record of what Claudive did. Kept on this PC only.
 /// No screenshots, no audio and no typed text are written, only the kind of each step.

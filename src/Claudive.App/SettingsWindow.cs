@@ -14,7 +14,7 @@ namespace Claudive.App;
 /// short note on the left, its control on the right. Nothing changes until Save is pressed.
 /// Everything here is also in settings.json.
 /// </summary>
-public sealed class SettingsWindow : Window
+public sealed partial class SettingsWindow : Window
 {
     private readonly AppSettings _s;
     private readonly List<Action> _apply = [];
@@ -32,10 +32,11 @@ public sealed class SettingsWindow : Window
 
     private readonly ClaudeAccountLink? _account;
 
-    public SettingsWindow(AppSettings settings, string speechEngine, ClaudeAccountLink? account = null)
+    public SettingsWindow(AppSettings settings, string speechEngine, ClaudeAccountLink? account = null, PersonalLink? personal = null)
     {
         _s = settings;
         _account = account;
+        _personal = personal;
         Title = "Claudive settings";
         Width = 860;
         Height = 640;
@@ -151,8 +152,12 @@ public sealed class SettingsWindow : Window
             Math.Max(0, Array.FindIndex(AppSettings.ActionSpeeds, p => p.Id == _s.Speed.Id)),
             i => _s.SetActionSpeed(AppSettings.ActionSpeeds[i].Id));
 
+        CustomInstructions();
+
         Group("Teach mode");
         Switch("Follow along", "Watch my progress and give the next step when this one is mostly done.", _s.TeachFollowAlong, v => _s.TeachFollowAlong = v);
+
+        TasksGroup();
     }
 
     /// <summary>The models offered by name. Any other name the claude program accepts goes in "Other".</summary>
@@ -290,14 +295,24 @@ public sealed class SettingsWindow : Window
 
     private void BuildToasts()
     {
-        Page("Toasts", "\uEA8F");
+        Page("Captions", "\uEA8F");
         Group(null);
-        Switch("Show toasts", "Claude's short replies appear near the bottom of the screen. They're always kept in the bar too.", _s.ShowToasts, v => _s.ShowToasts = v);
+        Switch("Show captions", "Claude's short replies appear on screen. They're always kept in the bar too.", _s.ShowToasts, v => _s.ShowToasts = v);
 
-        Group("How long a toast stays");
+        Group("Look");
+        Segments("Where they show", "Next to Claude's work puts the caption by the spot it last clicked or drew on.",
+            [("Bottom of the screen", null), ("Next to Claude's work", null)], _s.CaptionPlace == "near" ? 1 : 0, i => _s.CaptionPlace = i == 1 ? "near" : "bottom");
+        Segments("Text size", "Or say \u201Cmake the captions bigger\u201D.",
+            AppSettings.CaptionSizes.Select(x => (x.Name, (string?)null)).ToList(), Math.Max(0, Array.FindIndex(AppSettings.CaptionSizes, x => x.Id == _s.CaptionSize)),
+            i => _s.CaptionSize = AppSettings.CaptionSizes[i].Id);
+        Segments("Text color", "Or say \u201Cmake the captions yellow\u201D.",
+            AppSettings.CaptionColors.Select(x => (x.Name, (string?)null)).ToList(), Math.Max(0, Array.FindIndex(AppSettings.CaptionColors, x => x.Id == _s.CaptionColor)),
+            i => _s.CaptionColor = AppSettings.CaptionColors[i].Id);
+
+        Group("How long a caption stays");
         var modes = new (string Key, string Name, string Note, double Value, double Default, bool UntilNext, Action<double> Set)[]
         {
-            ("do", "Do", "Claude works for you. Toasts are short, like “Opened WhatsApp.”", _s.ToastDo, 1, false, v => _s.ToastDo = v),
+            ("do", "Do", "Claude works for you. Captions are short, like “Opened WhatsApp.”", _s.ToastDo, 1, false, v => _s.ToastDo = v),
             ("teach", "Teach", "Claude shows you each step. Give yourself time to read it.", _s.ToastTeach, 5, true, v => _s.ToastTeach = v),
             ("ask", "Ask", "Claude answers questions about your screen.", _s.ToastAsk, 3, true, v => _s.ToastAsk = v),
         };
@@ -311,7 +326,7 @@ public sealed class SettingsWindow : Window
 
             double[] steps = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5];
             var options = steps.Select(x => (Value: x, Label: Secs(x) + (x == m.Default ? "  (default)" : ""))).ToList();
-            if (m.UntilNext) options.Add((AppSettings.UntilNextToast, "Until the next toast"));
+            if (m.UntilNext) options.Add((AppSettings.UntilNextToast, "Until the next caption"));
             var box = new ComboBox { Width = 210, VerticalAlignment = VerticalAlignment.Center };
             foreach (var o in options) box.Items.Add(o.Label);
             box.SelectedIndex = Math.Max(0, options.FindIndex(o => o.Value == m.Value));
@@ -335,7 +350,7 @@ public sealed class SettingsWindow : Window
         stack.Children.Add(tabBar);
         stack.Children.Add(body);
         AddRow(stack);
-        _page.Children.Add(Note("A toast stays while the mouse rests on it. Close one early with its × button, or say “close the message”.", new Thickness(4, 10, 0, 0)));
+        _page.Children.Add(Note("A caption stays while the mouse rests on it. Close one early with its × button, or say “close the message”.", new Thickness(4, 10, 0, 0)));
     }
 
     private void BuildSafety()
@@ -376,6 +391,7 @@ public sealed class SettingsWindow : Window
     private void BuildPersonalization()
     {
         Page("Personalization", "\uE77B");
+        AboutYou();
         Group("Orb");
         var tiles = new List<(RadioButton Tile, Image Pic, Avatar Who)>();
         string style = _s.AvatarStyle;
@@ -420,6 +436,16 @@ public sealed class SettingsWindow : Window
         Group(null);
         Switch("Start as the floating orb", "The small orb in place of the full bar.", _s.Compact, v => _s.Compact = v);
         Switch("Orange line while Claude works", "A thin line round the screen while Claude has control.", _s.ShowScreenEdge, v => _s.ShowScreenEdge = v);
+        Switch("Glow around Claude's pointer", "A ring follows the pointer while Claude works, so you can see where it is.", _s.PointerGlow, v => _s.PointerGlow = v);
+
+        Group("Drawings");
+        Segments("Color", "Used when Claude does not pick one.",
+            AppSettings.DrawColors.Select(x => (x.Name, (string?)null)).ToList(), Math.Max(0, Array.FindIndex(AppSettings.DrawColors, x => x.Id == _s.DrawColor)),
+            i => _s.DrawColor = AppSettings.DrawColors[i].Id);
+        Choice("How long they stay", "When Claude does not say.",
+            AppSettings.DrawChoices.Select(x => x == 0 ? "Until I clear them" : $"{x} seconds" + (x == 10 ? "  (default)" : "")).ToList(),
+            Math.Max(0, Array.IndexOf(AppSettings.DrawChoices, _s.DrawSeconds)), i => _s.DrawSeconds = AppSettings.DrawChoices[i], 210);
+        _page.Children.Add(Note("Each drawing has an × to remove it. Say \u201Cclear the drawings\u201D to remove them all.", new Thickness(4, 10, 0, 0)));
     }
 
     // ================================================================= building blocks
@@ -753,6 +779,7 @@ public sealed class SettingsWindow : Window
         try
         {
             foreach (var apply in _apply) apply();
+            if (_personal != null) _personal.Personal.Save(_personal.PersonalPath);
             _s.Save();
             // Load() clamps odd values, so the form's limits and the file's limits are the same.
             DialogResult = true;

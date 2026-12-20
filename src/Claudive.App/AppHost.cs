@@ -167,7 +167,8 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
                 }
             }
             // "Close the message" and Claudive's other own commands, typed like spoken.
-            if (Claudive.Core.Voice.VoiceRouter.AppCommandFor(text) is "toast:close") { RunAppCommand("toast:close"); return; }
+            // Typed: closing the message, caption size and color, and clearing drawings act here at once.
+            if (Claudive.Core.Voice.VoiceRouter.AppCommandFor(text) is { } typedKey && (typedKey == "toast:close" || typedKey == "drawings" || typedKey.StartsWith("caption:"))) { RunAppCommand(typedKey); return; }
 
             // "Stop", "that's enough", "keep going": typed while Claude works, they act at once like spoken ones.
             bool paused = Orchestrator.State == AgentState.Paused;
@@ -319,6 +320,25 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
                 TrySave();
                 Note($"Effort set to {arg}. It applies from the next request.");
                 break;
+            case "caption":
+                if (arg is "bigger" or "smaller")
+                {
+                    bool moved = Settings.StepCaptionSize(arg == "bigger" ? 1 : -1);
+                    TrySave();
+                    ShowCaption(moved ? $"Captions are {AppSettings.CaptionSizes.First(x => x.Id == Settings.CaptionSize).Name.ToLowerInvariant()} now."
+                                      : arg == "bigger" ? "Captions are already at the largest size." : "Captions are already at the normal size.", speak: false);
+                }
+                else if (arg.StartsWith("color:"))
+                {
+                    Settings.CaptionColor = arg[6..];
+                    TrySave();
+                    ShowCaption($"Captions are {Settings.CaptionColor} now.", speak: false);
+                }
+                break;
+            case "drawings":
+                ClearDrawings();
+                Note("Drawings cleared.");
+                break;
             case "newsession":
                 Orchestrator.NewSession();
                 Bar.BeginReply();
@@ -398,7 +418,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
     /// <summary>Cursor halo while Claude works, and the line around the screen when that setting is on.</summary>
     internal void ApplyActing(bool busy)
     {
-        foreach (var o in Overlays()) o.SetActing(busy, Settings.ShowScreenEdge);
+        foreach (var o in Overlays()) o.SetActing(busy, Settings.ShowScreenEdge, Settings.PointerGlow);
     }
 
     internal bool ScreenEdgeShown => _overlays.Any(o => o.Glow.Visibility == Visibility.Visible);
@@ -444,7 +464,14 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
     private void OpenSettings()
     {
         bool wasCompact = Settings.Compact;
-        var window = new SettingsWindow(Settings, Voice.EngineName, Account) { Topmost = Bar.Topmost || Orb.IsVisible };
+        var personal = new PersonalLink
+        {
+            Personal = Claudive.Core.Memory.PersonalInfo.Load(),
+            Tasks = Orchestrator.Tasks,
+            Memory = Orchestrator.Memory,
+            Run = id => _ = Orchestrator.RunTaskAsync(id),
+        };
+        var window = new SettingsWindow(Settings, Voice.EngineName, Account, personal) { Topmost = Bar.Topmost || Orb.IsVisible };
         if (window.ShowDialog() != true) return;
         Bar.ApplyCaptureSetting();
         Orb.ApplyCaptureSetting();
@@ -525,6 +552,9 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
 
     // ------------------------------------------------------------ overlays
 
+    /// <summary>The overlay on each screen (for the self-test).</summary>
+    internal List<OverlayWindow> OverlaysForTest => Overlays();
+
     private List<OverlayWindow> Overlays()
     {
         var monitors = ScreenCapture.MonitorBounds();
@@ -545,14 +575,31 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
 
     // ------------------------------------------------------------ IAgentUi
 
-    public void ShowClick(int x, int y) => OnUi(() => OverlayAt(x, y).Ripple(x, y));
+    // Where Claude last clicked or drew, for captions shown next to its work.
+    private (System.Drawing.Point At, DateTime When)? _workPoint;
+
+    public void ShowClick(int x, int y)
+    {
+        _workPoint = (new System.Drawing.Point(x, y), DateTime.UtcNow);
+        OnUi(() => OverlayAt(x, y).Ripple(x, y));
+    }
 
     public void ShowAnnotations(IReadOnlyList<Annotation> shapes, double seconds, bool clearFirst) => OnUi(() =>
     {
         if (clearFirst) foreach (var o in Overlays()) o.ClearMarks();
-        foreach (var a in shapes)
-            OverlayAt(a.Bounds.Left + a.Bounds.Width / 2, a.Bounds.Top + a.Bounds.Height / 2).AddMark(a, seconds);
+        // Each screen gets its shapes as one drawing, with one × to remove it.
+        foreach (var onScreen in shapes.Select(a => a with { Color = a.Color ?? Settings.DrawColor })
+                                       .GroupBy(a => OverlayAt(a.Bounds.Left + a.Bounds.Width / 2, a.Bounds.Top + a.Bounds.Height / 2)))
+            onScreen.Key.AddMarks(onScreen.ToList(), seconds);
+        if (shapes.Count > 0)
+        {
+            var b = shapes[0].Bounds;
+            _workPoint = (new System.Drawing.Point(b.Left + b.Width / 2, b.Bottom), DateTime.UtcNow);
+        }
     });
+
+    /// <summary>Removes all of Claude's drawings, on every screen.</summary>
+    public void ClearDrawings() => OnUi(() => { foreach (var o in Overlays()) o.ClearMarks(); });
 
     public void ShowCaption(string text, bool speak)
     {
@@ -560,7 +607,12 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         {
             Native.GetCursorPos(out var p);
             foreach (var o in Overlays()) o.HideCaption();
-            Toast.Show(text, OverlayAt(p.X, p.Y).ScreenBounds);
+            // Next to Claude's work: where it last clicked or drew in the last 20 seconds, else the pointer.
+            System.Drawing.Point? near = null;
+            if (Settings.CaptionPlace == "near")
+                near = _workPoint is { } wp && (DateTime.UtcNow - wp.When).TotalSeconds < 20 ? wp.At : new System.Drawing.Point(p.X, p.Y);
+            var at = near ?? new System.Drawing.Point(p.X, p.Y);
+            Toast.Show(text, OverlayAt(at.X, at.Y).ScreenBounds, near);
             Bar.SetReply(text);
         });
         if (speak && Settings.SpeakReplies) _speaker.Speak(text);
