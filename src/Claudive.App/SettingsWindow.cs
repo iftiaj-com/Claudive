@@ -32,8 +32,9 @@ public sealed partial class SettingsWindow : Window
 
     private readonly ClaudeAccountLink? _account;
 
-    public SettingsWindow(AppSettings settings, string speechEngine, ClaudeAccountLink? account = null, PersonalLink? personal = null)
+    public SettingsWindow(AppSettings settings, string speechEngine, ClaudeAccountLink? account = null, PersonalLink? personal = null, UsageLink? usage = null)
     {
+        _usage = usage;
         _s = settings;
         _account = account;
         _personal = personal;
@@ -152,6 +153,7 @@ public sealed partial class SettingsWindow : Window
             Math.Max(0, Array.FindIndex(AppSettings.ActionSpeeds, p => p.Id == _s.Speed.Id)),
             i => _s.SetActionSpeed(AppSettings.ActionSpeeds[i].Id));
 
+        UsageGroup();
         CustomInstructions();
 
         Group("Teach mode");
@@ -382,10 +384,9 @@ public sealed partial class SettingsWindow : Window
             i => _s.AfterTakeover = i == 1 ? "idle" : "say");
 
         Group("Privacy and limits");
-        TextRow("Blocked apps", "Painted over in screenshots and never clicked or typed into. Separate them with commas.", string.Join(", ", _s.BlockedApps),
-            v => _s.BlockedApps = v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(), wide: true);
+        BlockedAppsRow();
         Switch("Hide Claudive from screenshots", "Claudive's own windows don't show in captures or screen sharing.", _s.HideFromCapture, v => _s.HideFromCapture = v);
-        NumberRow("Daily token budget", "Claudive pauses when today's use reaches this. 0 for no limit.", (int)Math.Min(int.MaxValue, _s.DailyTokenBudget), v => _s.DailyTokenBudget = v, "tokens");
+        LogGroup();
     }
 
     private void BuildPersonalization()

@@ -98,6 +98,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
 
     public async Task StartAsync()
     {
+        PruneLogs();
         RefreshUsage();
         Bar.SetNote("Starting…");
         await Orchestrator.StartAsync();
@@ -149,6 +150,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         var today = Orchestrator.Usage.Today;
         string text = $"{UsageMeter.Format(today.Billable)} tokens today";
         if (Settings.DailyTokenBudget > 0) text += $" of {UsageMeter.Format(Settings.DailyTokenBudget)}";
+        if (Orchestrator.Plan.Windows.FirstOrDefault(w => w.Id == "five_hour") is { } five) text += $" \u00B7 plan {PlanUsage.Percent(five.Used)}";
         Bar.SetUsage(text);
     }
 
@@ -471,7 +473,8 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
             Memory = Orchestrator.Memory,
             Run = id => _ = Orchestrator.RunTaskAsync(id),
         };
-        var window = new SettingsWindow(Settings, Voice.EngineName, Account, personal) { Topmost = Bar.Topmost || Orb.IsVisible };
+        var usage = new UsageLink { Plan = Orchestrator.Plan, Meter = Orchestrator.Usage, LogsDir = AppPaths.LogsDir };
+        var window = new SettingsWindow(Settings, Voice.EngineName, Account, personal, usage) { Topmost = Bar.Topmost || Orb.IsVisible };
         if (window.ShowDialog() != true) return;
         Bar.ApplyCaptureSetting();
         Orb.ApplyCaptureSetting();
@@ -484,7 +487,15 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         ApplyVoice();
         Bar.RefreshLabels();
         RefreshUsage();
+        PruneLogs();
         _ = ApplyVoiceModeAsync(Settings.VoiceMode);
+    }
+
+    /// <summary>Deletes action-log days older than Settings > Safety > Keep the log for.</summary>
+    private void PruneLogs()
+    {
+        int removed = Claudive.Core.Tools.LogFiles.Prune(AppPaths.LogsDir, Settings.LogKeepDays, DateTime.Now);
+        if (removed > 0) Orchestrator.Log.Write($"removed {removed} old log day(s), keeping {Settings.LogKeepDays} days");
     }
 
     private ClaudeAccountLink? _account;

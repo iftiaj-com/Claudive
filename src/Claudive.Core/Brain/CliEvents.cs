@@ -42,6 +42,15 @@ public sealed record ControlResponseEvent(string RequestId, bool Success) : CliE
 
 public sealed record OtherEvent(string Type, string? Subtype) : CliEvent;
 
+/// <summary>One of the plan's usage windows: how much is used (0 to 1) and when it resets.</summary>
+public sealed record PlanWindow(string Id, double Used, DateTimeOffset? Resets);
+
+/// <summary>
+/// The plan's use, from the CLI's "rate_limit_event" line. The CLI sends it with each request
+/// (seen in claude 2.1.x). It is not a documented format, so missing parts are simply left out.
+/// </summary>
+public sealed record PlanUsageEvent(IReadOnlyList<PlanWindow> Windows, string Status) : CliEvent;
+
 public static class CliEventParser
 {
     /// <summary>Parses one output line. Returns null for blank lines and for text that is not JSON.</summary>
@@ -117,6 +126,8 @@ public static class CliEventParser
             case "result":
                 return new ResultEvent(Bool(o["is_error"]), (string?)o["result"] ?? "", (int)Long(o["num_turns"]),
                     Long(o["duration_ms"]), o["terminal_reason"] is JsonValue tr && tr.TryGetValue(out string? trs) ? trs : null);
+            case "rate_limit_event":
+                return PlanUsage(o["rate_limit_info"] as JsonObject);
             case "control_response":
             {
                 var r = o["response"];
@@ -125,6 +136,28 @@ public static class CliEventParser
             default:
                 return new OtherEvent(type, subtype);
         }
+    }
+
+    private static CliEvent PlanUsage(JsonObject? info)
+    {
+        if (info == null) return new OtherEvent("rate_limit_event", null);
+        static DateTimeOffset? When(JsonNode? n)
+        {
+            long s = Long(n);
+            return s > 0 ? DateTimeOffset.FromUnixTimeSeconds(s) : null;
+        }
+        static double Share(JsonNode? n) =>
+            n is JsonValue v && v.TryGetValue(out double d) ? Math.Clamp(d, 0, 1) : n is JsonValue v2 && v2.TryGetValue(out long l) ? Math.Clamp(l, 0, 1) : -1;
+        var list = new List<PlanWindow>();
+        if (info["unifiedWindows"] is JsonObject windows)
+            foreach (var (id, w) in windows)
+            {
+                double used = Share(w?["utilization"]);
+                if (used >= 0) list.Add(new PlanWindow(id, used, When(w?["resetsAt"])));
+            }
+        else if (Share(info["utilization"]) is var u and >= 0 && (string?)info["rateLimitType"] is { } type)
+            list.Add(new PlanWindow(type, u, When(info["resetsAt"])));
+        return new PlanUsageEvent(list, (string?)info["status"] ?? "");
     }
 
     private static TokenUsage Usage(JsonObject u) =>

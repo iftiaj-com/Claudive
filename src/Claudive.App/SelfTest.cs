@@ -748,7 +748,13 @@ public static partial class SelfTest
                     Memory = host.Orchestrator.Memory,
                     Run = _ => { },
                 };
-                var sw = new SettingsWindow(settings, "test engine", fakeLink, personalLink) { WindowStartupLocation = WindowStartupLocation.Manual, Left = 120, Top = 120, Height = 640, Topmost = true };
+                // Phases D and E: plan use as Claude reports it, and the activity log.
+                host.Orchestrator.Plan.Update(new Claudive.Core.Brain.PlanUsageEvent(
+                    [new("five_hour", 0.42, DateTimeOffset.Now.AddHours(3)), new("seven_day", 0.23, DateTimeOffset.Now.AddDays(4))], "allowed"));
+                host.Orchestrator.Log.Write("open Notepad");
+                host.Orchestrator.Log.Write("type \"hello, from the self-test\"");
+                var usageLink = new UsageLink { Plan = host.Orchestrator.Plan, Meter = host.Orchestrator.Usage, LogsDir = Claudive.Core.AppPaths.LogsDir };
+                var sw = new SettingsWindow(settings, "test engine", fakeLink, personalLink, usageLink) { WindowStartupLocation = WindowStartupLocation.Manual, Left = 120, Top = 120, Height = 640, Topmost = true };
                 sw.Show();
                 await Task.Delay(400);
                 await Task.Delay(400);
@@ -908,6 +914,57 @@ public static partial class SelfTest
                     await Snap("ui-settings-safety-takeover.jpg", Frame(sw));
                     bool rowsShown = Shows("Always ask before deleting") && Shows("Countdown");
                     Add("safety page: countdown length and the delete switch show only with Count down", hiddenFirst && rowsShown, $"hidden first={hiddenFirst} shown after={rowsShown}");
+
+                    // ---- Safety: blocked-app chips, keeping the log, Recent actions (closed at first) and CSV
+                    var safetyScroll = FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault();
+                    safetyScroll?.ScrollToVerticalOffset(700);
+                    await Task.Delay(300);
+                    await Snap("ui-settings-safety-blocked.jpg", Frame(sw));
+                    bool chips = Shows("KeePass") && Shows("Add app");
+                    var removeKeePass = FindAll<System.Windows.Controls.Button>(sw).FirstOrDefault(b => System.Windows.Automation.AutomationProperties.GetName(b) == "Remove KeePass");
+                    removeKeePass?.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    await Task.Delay(150);
+                    bool removed = !FindAll<System.Windows.Controls.TextBlock>(sw).Any(t => t.Text == "KeePass" && t.IsVisible);
+                    var appBox = FindAll<System.Windows.Controls.TextBox>(sw).FirstOrDefault(b => System.Windows.Automation.AutomationProperties.GetName(b) == "App to block");
+                    if (appBox != null) appBox.Text = "Signal";
+                    FindAll<System.Windows.Controls.Button>(sw).FirstOrDefault(b => b.Content as string == "Add app")?.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    await Task.Delay(150);
+                    bool added = FindAll<System.Windows.Controls.TextBlock>(sw).Any(t => t.Text == "Signal" && t.IsVisible);
+                    bool closedFirst = !Shows("Download as CSV");
+                    safetyScroll?.ScrollToBottom();
+                    await Task.Delay(300);
+                    await Snap("ui-settings-safety-log-closed.jpg", Frame(sw));
+                    sw.OpenRecentActions();
+                    await Task.Delay(300);
+                    safetyScroll?.ScrollToBottom();
+                    await Task.Delay(300);
+                    await Snap("ui-settings-safety-log-open.jpg", Frame(sw));
+                    bool openShows = Shows("Download as CSV") && Shows("Open log folder") && FindAll<System.Windows.Controls.TextBlock>(sw).Any(t => t.IsVisible && t.Text == "open Notepad");
+                    string csvPath = Path.Combine(outDir, "log-export.csv");
+                    int csvCount = sw.ExportLogCsv(csvPath, 7);
+                    string csvText = File.Exists(csvPath) ? File.ReadAllText(csvPath) : "";
+                    bool csvOk = csvCount >= 2 && csvText.StartsWith("Date,Time,Action", StringComparison.Ordinal);
+                    csvOk &= csvText.Contains("\"type \"\"hello, from the self-test\"\"\"");
+                    sw.OpenRecentActions();
+                    await Task.Delay(150);
+                    bool closedAgain = !Shows("Download as CSV");
+                    Add("safety page: blocked-app chips, Recent actions opens and closes, CSV download",
+                        chips && removed && added && closedFirst && openShows && csvOk && closedAgain,
+                        $"chips {chips}, remove {removed}, add {added}, closed first {closedFirst}, open shows list {openShows}, csv {csvCount} steps ok={csvOk}, closes {closedAgain}");
+
+                    // ---- Brain: the Usage group
+                    sw.ShowPage("Brain");
+                    await Task.Delay(300);
+                    var brainScroll = FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault();
+                    var usageTitle = FindAll<System.Windows.Controls.TextBlock>(sw).FirstOrDefault(t => t.Text == "Usage");
+                    if (usageTitle != null && brainScroll != null)
+                        brainScroll.ScrollToVerticalOffset(usageTitle.TransformToAncestor(brainScroll).Transform(new Point(0, 0)).Y + brainScroll.VerticalOffset - 10);
+                    await Task.Delay(300);
+                    await Snap("ui-settings-usage.jpg", Frame(sw));
+                    bool usageRows = Shows("Plan use") && FindAll<System.Windows.Controls.TextBlock>(sw).Any(t => t.Text == "5-hour 42% \u00B7 weekly 23%")
+                                     && Shows("Tell me at") && Shows("Pause and ask at") && Shows("Daily token budget");
+                    Add("brain page: Usage group shows the plan's use and the levels", usageRows, $"rows {usageRows}");
+                    brainScroll?.ScrollToTop();
 
                     // ---- the countdown itself: it goes ahead when the time runs out, and Cancel stops it
                     var cdClock = Stopwatch.StartNew();

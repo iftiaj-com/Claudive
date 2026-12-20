@@ -39,6 +39,7 @@ public static class AppPaths
 
     public static string SettingsFile => Path.Combine(DataDir, "settings.json");
     public static string UsageFile => Path.Combine(DataDir, "usage.json");
+    public static string PlanUsageFile => Path.Combine(DataDir, "plan-usage.json");
     public static string RoutinesFile => Path.Combine(DataDir, "routines.json");
     /// <summary>Tasks, memory and About you: encrypted for this Windows user (see SecureFile).</summary>
     public static string TasksFile => Path.Combine(DataDir, "tasks.dat");
@@ -178,6 +179,15 @@ public sealed class AppSettings
     ];
     /// <summary>0 means no limit.</summary>
     public long DailyTokenBudget { get; set; }
+    /// <summary>Tell me when the plan's 5-hour or weekly use reaches this percent. 0 is off.</summary>
+    public int UsageNoticeAt { get; set; } = 80;
+    public static readonly int[] UsageNoticeChoices = [0, 50, 80, 90];
+    /// <summary>Before a new request, ask to go on when the plan's use is at this percent. 0 is off.</summary>
+    public int UsageAskAt { get; set; }
+    public static readonly int[] UsageAskChoices = [0, 80, 90, 95];
+    /// <summary>Days of action log kept. 0 keeps them all.</summary>
+    public int LogKeepDays { get; set; } = 90;
+    public static readonly int[] LogKeepChoices = [30, 90, 365, 0];
 
     // Voice
     /// <summary>off | push | wake | continuous</summary>
@@ -316,6 +326,9 @@ public sealed class AppSettings
         if (!CaptionColors.Any(x => x.Id == CaptionColor)) CaptionColor = "white";
         if (!DrawColors.Any(x => x.Id == DrawColor)) DrawColor = "orange";
         if (!DrawChoices.Contains(DrawSeconds)) DrawSeconds = 10;
+        if (!UsageNoticeChoices.Contains(UsageNoticeAt)) UsageNoticeAt = 80;
+        if (!UsageAskChoices.Contains(UsageAskAt)) UsageAskAt = 0;
+        if (!LogKeepChoices.Contains(LogKeepDays)) LogKeepDays = 90;
         AttachScreenToCommand = true;
         QuickOpen = true;
         AwakeMinutes = Math.Clamp(AwakeMinutes, 1, 30);

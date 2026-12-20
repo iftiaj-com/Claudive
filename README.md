@@ -261,10 +261,20 @@ says what it did: "Okay, I stopped." or "Okay, picking up where I left off."
 
 ## Usage
 
-The bar shows the tokens used today. A daily budget can be set in Settings;
-Claudive stops sending requests when it is reached. The plan-wide percentage
-(5-hour and weekly limits) is not reported by the CLI in this mode, so it is
-not shown.
+The bar shows Claudive's tokens today and the plan's 5-hour use. Settings > Brain > Usage
+holds the rest:
+
+- **Plan use:** the 5-hour and weekly percentages and when they reset. The `claude` program
+  sends them with each request as a `rate_limit_event` line (seen with claude 2.1.353). This
+  is not a documented format, so if a later version stops sending it, the row says "Not known
+  yet" and the levels below do nothing. The numbers cover all your Claude use, not only
+  Claudive's.
+- **Tell me at** (Off, 50%, 80%, 90%; default 80%): a caption when a window reaches the level,
+  once for each window.
+- **Pause and ask at** (Off, 80%, 90%, 95%; default Off): before a new request, Claudive asks
+  whether to go on. A yes holds until that window resets. A no or no answer sends nothing.
+- **Daily token budget** (moved here from Safety): Claudive stops sending requests when its own
+  use today reaches it.
 
 To keep turns fast and usage low, a new task starts a fresh session once the
 last one has been idle for a few minutes, so old screenshots are not carried
@@ -580,3 +590,19 @@ Windows user and calls the same Windows API with the same key could read them. D
 stop that. Memory keeps requests, replies and the steps taken, not Claude's private reasoning,
 which the claude program does not hand out. Claude reads only what is on screen; older
 messages need scrolling, which takes more steps.
+
+## Blocked apps and the activity log
+
+**Blocked apps** (Settings > Safety) are chips with an × to remove each one. Type a name and press
+**Add app**, or pick one of the apps open now. A name matches any program whose name contains it.
+
+**Activity log.** Each step Claude takes is one line of text in `logs\actions-yyyymmdd.log`, one
+file a day. No pictures or sound are kept.
+
+- **Keep the log for** 30 days, 90 days (default), 1 year or Forever. Older day files are deleted
+  when Claudive starts and after Settings is saved.
+- **Recent actions** is closed at first. Click it to see today's steps, newest first.
+- **Download as CSV** saves Today, the last 7 days, the last 30 days, or everything kept, with
+  Date, Time and Action columns. Text that starts like a spreadsheet formula gets a leading `'` so
+  Excel shows it as text. The log and the CSV are plain text, not encrypted.
+- **Open log folder** opens the folder in File Explorer.

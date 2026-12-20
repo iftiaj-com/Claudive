@@ -34,6 +34,8 @@ public sealed class Orchestrator : IAsyncDisposable
     /// <summary>About you and Custom Instructions. Read again for each new conversation.</summary>
     public Claudive.Core.Memory.PersonalInfo Personal { get; set; }
     private bool _freshSession;
+    /// <summary>The plan's 5-hour and weekly use, as the claude program last reported it.</summary>
+    public PlanUsage Plan { get; } = new(AppPaths.PlanUsageFile);
     private string? _forcedTaskId;
     public ActionLog Log { get; }
 
@@ -410,6 +412,19 @@ public sealed class Orchestrator : IAsyncDisposable
                 Emit("system", $"Today's token budget ({UsageMeter.Format(Settings.DailyTokenBudget)}) is used up. Raise it in Settings to go on.");
                 return;
             }
+            if (!_turnActive && Plan.NeedsAsk(Settings.UsageAskAt) is { } high)
+            {
+                // The user's own level for the plan's use: ask once per window before going on.
+                bool goOn = await _ui.ConfirmAsync(
+                    $"Your plan's {PlanUsage.Label(high.Id)} use is at {PlanUsage.Percent(high.Used)}. {Plan.ResetText(high)} Go on with this request?",
+                    CancellationToken.None).ConfigureAwait(false);
+                if (!goOn)
+                {
+                    Emit("system", "Not sent, to save your plan's use. Ask again and say yes to go on, or change the level in Settings > Brain > Usage.");
+                    return;
+                }
+                Plan.Approve(high);
+            }
             if (SetupProblem != null)
             {
                 await CheckSetupAsync().ConfigureAwait(false);
@@ -590,6 +605,12 @@ public sealed class Orchestrator : IAsyncDisposable
                 if (_quietCheck) break; // shown whole at the end, unless it is only "WAIT"
                 if (!_replyOpen) { _replyOpen = true; ReplyDelta?.Invoke(""); }
                 ReplyDelta?.Invoke(delta.Text);
+                break;
+
+            case PlanUsageEvent pu:
+                Plan.Update(pu);
+                UsageChanged?.Invoke();
+                if (Plan.Notice(Settings.UsageNoticeAt) is { } notice) Emit("system", notice);
                 break;
 
             case UsageEvent u:
