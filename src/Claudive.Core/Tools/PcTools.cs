@@ -327,6 +327,7 @@ public sealed class PcTools(
         int monitorCount = ScreenCapture.MonitorBounds().Count;
 
         byte[] jpeg;
+        using (OwnWindows.HideForCapture())
         using (var bmp = ScreenCapture.Capture(frame))
         {
             ScreenCapture.Blackout(bmp, gate.BlockedWindowRects().Select(frame.ToImage));
@@ -435,6 +436,7 @@ public sealed class PcTools(
             // Small areas are enlarged up to 2x so fine print can be read.
             double scale = Math.Min(2.0, (double)settings.ScreenshotMaxEdge / Math.Max(rect.Width, rect.Height));
             var size = new Size(Math.Max(1, (int)(rect.Width * scale)), Math.Max(1, (int)(rect.Height * scale)));
+            using var shield = OwnWindows.HideForCapture();
             using var bmp = ScreenCapture.CaptureScaled(rect, size);
             var zoomFrame = new ScreenFrame(frame.Index, rect.Left, rect.Top, rect.Width, rect.Height, scale);
             ScreenCapture.Blackout(bmp, gate.BlockedWindowRects().Select(zoomFrame.ToImage));
@@ -564,7 +566,17 @@ public sealed class PcTools(
                     && !UseRecentAllow(ConfirmPolicy.OfLabel(el.Name))
                     && !await AskUserAsync($"Click \"{el.Name}\"?", ct, ConfirmPolicy.OfLabel(el.Name)).ConfigureAwait(false))
                     return "the user did not allow it. Do not try another way.";
-                int clickedPid = windows.WindowAt(p.X, p.Y).Pid;
+                var target = windows.WindowAt(p.X, p.Y);
+                int clickedPid = target.Pid;
+                // Many apps (CapCut, Electron and Chromium-based ones) use the first click on a window
+                // that is not in front only to come to the front, so the button never gets it. Bring
+                // that window forward first, unless it is one of Claudive's own.
+                if (target.Handle != 0 && !windows.IsOwnWindow(target.Handle) && Native.GetForegroundWindow() is var fgNow
+                    && Native.GetAncestor(fgNow, Native.GA_ROOT) != target.Handle)
+                {
+                    windows.Focus(target.Handle);
+                    await Task.Delay(150, ct).ConfigureAwait(false);
+                }
                 input.Click(p.X, p.Y, step.Button, step.Count, step.Modifiers, ct);
                 if (clickedPid != 0) { _typingTargetPid = clickedPid; _focusMovedByKeys = false; }
                 return null;

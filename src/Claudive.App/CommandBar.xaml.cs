@@ -172,7 +172,11 @@ public partial class CommandBar : Window
 
     public void SetCapturing(bool on) => MicGlyph.Foreground = on ? Accent : Ink;
 
-    public void SetUsage(string text) => UsageText.Text = text;
+    public void SetUsage(string text)
+    {
+        UsageText.Text = text;
+        UsageText.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
 
     public void RefreshLabels()
     {

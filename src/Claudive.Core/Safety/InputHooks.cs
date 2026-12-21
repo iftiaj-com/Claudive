@@ -29,7 +29,16 @@ public sealed class InputHooks : IDisposable
     /// <summary>Only raise <see cref="UserActivity"/> while Claude is sending input.</summary>
     public volatile bool WatchUser;
     private readonly object _keysLock = new();
-    private HotkeyMatcher? _ptt, _hotkey;
+    private HotkeyMatcher? _ptt, _hotkey, _camKey;
+
+    /// <summary>The camera on-or-off shortcut was pressed.</summary>
+    public event Action? CameraHotkey;
+
+    /// <summary>The camera on-or-off shortcut, or null to turn it off.</summary>
+    public KeyBinding? CameraHotkeyBinding
+    {
+        set { lock (_keysLock) _camKey = value == null ? null : new HotkeyMatcher(value, HotkeyKind.Press); }
+    }
     private Timer? _holdTimer;
     private bool _wasRecording;
 
@@ -98,21 +107,22 @@ public sealed class InputHooks : IDisposable
             bool recording = Recording;
             if (recording || _wasRecording)
             {
-                if (!_wasRecording || !recording) { _ptt?.Reset(); _hotkey?.Reset(); }
+                if (!_wasRecording || !recording) { _ptt?.Reset(); _hotkey?.Reset(); _camKey?.Reset(); }
                 _wasRecording = recording;
                 if (recording) return false;
             }
             long now = Environment.TickCount64;
             bool swallow = false;
-            foreach (var m in new[] { _ptt, _hotkey })
+            foreach (var m in new[] { _ptt, _hotkey, _camKey })
             {
                 if (m == null) continue;
+                bool isCamera = ReferenceEquals(m, _camKey);
                 m.Prune(v => v == vk || (Native.GetAsyncKeyState(v) & 0x8000) != 0);
                 var (signal, keep) = m.OnKey(vk, down, now);
                 swallow |= keep;
                 switch (signal)
                 {
-                    case HotkeySignal.Pressed: Raise(() => Hotkey?.Invoke()); break;
+                    case HotkeySignal.Pressed: if (isCamera) Raise(() => CameraHotkey?.Invoke()); else Raise(() => Hotkey?.Invoke()); break;
                     case HotkeySignal.HoldStart: Raise(() => PushToTalk?.Invoke(true)); break;
                     case HotkeySignal.HoldEnd: Raise(() => PushToTalk?.Invoke(false)); break;
                     case HotkeySignal.HoldCancel: Raise(() => PushToTalkCancelled?.Invoke()); break;

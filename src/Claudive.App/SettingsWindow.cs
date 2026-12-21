@@ -51,6 +51,7 @@ public sealed partial class SettingsWindow : Window
         UseLayoutRounding = true;
 
         BuildVoice(speechEngine);
+        BuildCamera();
         BuildBrain();
         BuildToasts();
         BuildSafety();
@@ -154,7 +155,6 @@ public sealed partial class SettingsWindow : Window
             i => _s.SetActionSpeed(AppSettings.ActionSpeeds[i].Id));
 
         UsageGroup();
-        CameraGroup();
         CustomInstructions();
 
         Group("Teach mode");
@@ -386,7 +386,6 @@ public sealed partial class SettingsWindow : Window
 
         Group("Privacy and limits");
         BlockedAppsRow();
-        Switch("Hide Claudive from screenshots", "Claudive's own windows don't show in captures or screen sharing.", _s.HideFromCapture, v => _s.HideFromCapture = v);
         LogGroup();
     }
 
@@ -439,6 +438,13 @@ public sealed partial class SettingsWindow : Window
         Switch("Start as the floating orb", "The small orb in place of the full bar.", _s.Compact, v => _s.Compact = v);
         Switch("Orange line while Claude works", "A thin line round the screen while Claude has control.", _s.ShowScreenEdge, v => _s.ShowScreenEdge = v);
         Switch("Glow around Claude's pointer", "A ring follows the pointer while Claude works, so you can see where it is.", _s.PointerGlow, v => _s.PointerGlow = v);
+        Switch("Show Claudive in screen recordings and screenshots",
+            "The bar, orb, captions, drawings, pointer glow, messages and camera window show in your recordings, screenshots and screen sharing. Off: they stay out of them. Claude's own screenshots leave them out either way.",
+            !_s.HideFromCapture, v => _s.HideFromCapture = !v);
+
+        Group("Usage on the bar");
+        Switch("Show tokens used", "Today's token count on the bar, such as \u201C12.4k tokens today\u201D.", _s.ShowTokenUsage, v => _s.ShowTokenUsage = v);
+        Switch("Show plan %", "How much of your plan's 5-hour window is used, such as \u201Cplan 42%\u201D. Settings > Brain > Usage shows both windows either way.", _s.ShowPlanPercent, v => _s.ShowPlanPercent = v);
 
         Group("Drawings");
         Segments("Color", "Used when Claude does not pick one.",

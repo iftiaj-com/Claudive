@@ -565,7 +565,7 @@ public sealed class Orchestrator : IAsyncDisposable
             // A request about what the camera sees gets one camera picture as well.
             byte[]? cameraJpeg = null;
             string composed = ComposeRequest(text, view);
-            if (Claudive.Core.Camera.CameraIntent.WantsSight(text, Camera.IsOn))
+            if (Claudive.Core.Camera.CameraIntent.WantsSight(text, Camera.IsOn) && (Camera.IsOn || Settings.CameraAutoPicture))
             {
                 try { cameraJpeg = await Camera.PictureAsync(openIfOff: true).ConfigureAwait(false); }
                 catch (Exception ex) when (ex is not OutOfMemoryException) { Log.Write("camera picture failed: " + ex.Message); }

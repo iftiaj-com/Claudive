@@ -48,7 +48,8 @@ public static partial class SelfTest
         };
 
         var testCamera = new TestCardCamera();
-        SettingsWindow.CameraList = () => Task.FromResult(new List<(string Id, string Name)> { ("test-card", "Test card camera") });
+        SettingsWindow.CameraList = () => Task.FromResult(new List<(string Id, string Name)> { ("test-card", "Test card camera"), ("test-card-2", "Second test camera") });
+        SettingsWindow.CameraForTest = () => new TestCardCamera();
         var host = new AppHost(settings, withTray: false, withHooks: false, testCamera);
         var confirmsAsked = new List<string>();
         bool confirmAnswer = true;
@@ -721,7 +722,12 @@ public static partial class SelfTest
                     await Task.Delay(400);
                     var camWin = host.CameraWindowForTest;
                     bool shown = camWin?.IsVisible == true;
+                    // The camera window follows Appearance > Show Claudive in screen recordings (on in this test).
+                    GetWindowDisplayAffinity(camWin?.Handle ?? 0, out uint shownAffinity);
+                    host.Settings.HideFromCapture = true; camWin?.ApplyCaptureSetting();
                     GetWindowDisplayAffinity(camWin?.Handle ?? 0, out uint affinity);
+                    host.Settings.HideFromCapture = false; camWin?.ApplyCaptureSetting();
+                    affinity = shownAffinity == 0 ? affinity : 0;
                     string barOn = host.Bar.CameraText.Text;
                     if (camWin != null)
                     {
@@ -760,6 +766,54 @@ public static partial class SelfTest
                     Add("camera tool: refused while off, a picture while on",
                         offTool.IsError && offTool.Text.Contains("The camera is off") && !onTool.IsError && onTool.Image is { Length: > 1000 },
                         $"off: {FirstLines(offTool.Text, 1)} | on: {(onTool.Image?.Length ?? 0) / 1024} KB");
+                    // ---- Appearance: Claudive in screen recordings, but never in Claude's own screenshots
+                    {
+                        bool wasHide = host.Settings.HideFromCapture;
+                        host.Settings.HideFromCapture = false;
+                        host.ApplyCaptureEverywhere();
+                        host.Bar.ApplyCaptureSetting();
+                        await Task.Delay(200);
+                        var own = Claudive.Core.Screen.OwnWindows.List();
+                        bool allShown = own.Count > 0 && own.All(h => GetWindowDisplayAffinity(h, out uint a1) && a1 == 0);
+                        bool hiddenForClaude, backAfter;
+                        using (Claudive.Core.Screen.OwnWindows.HideForCapture())
+                            hiddenForClaude = own.All(h => GetWindowDisplayAffinity(h, out uint a2) && a2 == 0x11);
+                        backAfter = own.All(h => GetWindowDisplayAffinity(h, out uint a3) && a3 == 0);
+                        // Pixels, not just flags: the bar's area with and without the hiding step.
+                        var recArea = System.Drawing.Rectangle.Inflate(Around(host.Bar, 0, 0), -14, -14);
+                        double barDiff = 0;
+                        if (host.Bar.IsVisible && recArea.Width > 20 && recArea.Height > 10)
+                        {
+                            using var withBar = Claudive.Core.Screen.ScreenCapture.CaptureScaled(recArea, recArea.Size);
+                            System.Drawing.Bitmap noBar;
+                            using (Claudive.Core.Screen.OwnWindows.HideForCapture())
+                                noBar = Claudive.Core.Screen.ScreenCapture.CaptureScaled(recArea, recArea.Size);
+                            using (noBar)
+                            {
+                                long sum = 0; int n = 0;
+                                for (int y = 0; y < recArea.Height; y += 4)
+                                    for (int x = 0; x < recArea.Width; x += 4)
+                                    {
+                                        var c1 = withBar.GetPixel(x, y); var c2 = noBar.GetPixel(x, y);
+                                        sum += Math.Abs(c1.R - c2.R) + Math.Abs(c1.G - c2.G) + Math.Abs(c1.B - c2.B); n++;
+                                    }
+                                barDiff = sum / (double)n;
+                            }
+                        }
+                        var obs = host.Orchestrator.Tools.Observe();
+                        bool stillShownAfterLook = own.All(h => GetWindowDisplayAffinity(h, out uint a4) && a4 == 0);
+                        host.Settings.HideFromCapture = true;
+                        host.ApplyCaptureEverywhere();
+                        host.Bar.ApplyCaptureSetting();
+                        bool hiddenAgain = own.All(h => !Native.IsWindowVisible(h) || (GetWindowDisplayAffinity(h, out uint a5) && a5 == 0x11));
+                        host.Settings.HideFromCapture = wasHide;
+                        host.ApplyCaptureEverywhere();
+                        host.Bar.ApplyCaptureSetting();
+                        Add("recordings: switch on shows every Claudive window; Claude's screenshot hides them only while it is taken; switch off hides them again",
+                            allShown && hiddenForClaude && backAfter && stillShownAfterLook && obs.Jpeg.Length > 1000 && hiddenAgain && barDiff > 8,
+                            $"{own.Count} windows, bar pixels differ by {barDiff:0.0} when hidden for Claude, shown {allShown}, hidden for Claude {hiddenForClaude}, back after {backAfter}, after a look {stillShownAfterLook}, off again {hiddenAgain}");
+                    }
+
                 }
 
                 host.Collapse();
@@ -1018,16 +1072,43 @@ public static partial class SelfTest
                                      && Shows("Tell me at") && Shows("Pause and ask at") && Shows("Daily token budget");
                     Add("brain page: Usage group shows the plan's use and the levels", usageRows, $"rows {usageRows}");
 
-                    var camTitle = FindAll<System.Windows.Controls.TextBlock>(sw).FirstOrDefault(t => t.Text == "Camera" && t.FontWeight == FontWeights.SemiBold);
-                    if (camTitle != null && brainScroll != null)
-                        brainScroll.ScrollToVerticalOffset(camTitle.TransformToAncestor(brainScroll).Transform(new Point(0, 0)).Y + brainScroll.VerticalOffset - 10);
-                    await Task.Delay(400);
-                    sw.UpdateLayout();
-                    await Task.Delay(600);
+                    // ---- Appearance: the bar's usage text follows the two switches
+                    {
+                        var ls = new Claudive.Core.AppSettings();
+                        string both = AppHost.UsageLabel(ls, 12400, 0.42);
+                        ls.ShowPlanPercent = false; string tokensOnly = AppHost.UsageLabel(ls, 12400, 0.42);
+                        ls.ShowTokenUsage = false; string none = AppHost.UsageLabel(ls, 12400, 0.42);
+                        ls.ShowPlanPercent = true; string planOnly = AppHost.UsageLabel(ls, 12400, 0.42);
+                        sw.ShowPage("Appearance");
+                        await Task.Delay(400);
+                        bool switches = Shows("Show tokens used") && Shows("Show plan %");
+                        await Snap("ui-settings-appearance-usage.jpg", Frame(sw));
+                        Add("appearance: switches show or hide tokens and plan % on the bar",
+                            switches && both.Contains("tokens today") && both.Contains("plan 42%") && !tokensOnly.Contains("plan") && none.Length == 0 && planOnly == "plan 42%",
+                            $"both \"{both}\" | tokens \"{tokensOnly}\" | none \"{none}\" | plan \"{planOnly}\" | switches {switches}");
+                    }
+
+                    // ---- Camera: its own page, two cameras found, a live test view
+                    sw.ShowPage("Camera");
+                    await Task.Delay(500);
+                    var camChoices = sw.CameraChoicesForTest;
+                    SettingsWindow.TestViewCapturable = true;
+                    await sw.TestCameraForTest();
+                    await Task.Delay(900);
+                    string camTestText = sw.CameraTestTextForTest;
+                    bool camRows = Shows("Turn off after") && Shows("Camera hotkey") && Shows("Picture size") && Shows("Mirror view") && Shows("Show the window") && Shows("Window position")
+                                   && Shows("Open the camera when I ask");
                     await Snap("ui-settings-camera.jpg", Frame(sw));
-                    var camCombo = FindAll<System.Windows.Controls.ComboBox>(sw).FirstOrDefault(c => System.Windows.Automation.AutomationProperties.GetName(c) == "Camera");
-                    bool camRows = Shows("Turn off after") && Shows("Picture size") && Shows("Mirror view") && camCombo?.Items.Contains("Test card camera") == true;
-                    Add("brain page: Camera group lists the cameras and its options", camRows, $"rows {camRows}, cameras [{string.Join(", ", camCombo?.Items.Cast<object>() ?? [])}]");
+                    var camScroll = FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault();
+                    camScroll?.ScrollToBottom();
+                    await Task.Delay(400);
+                    await Snap("ui-settings-camera-2.jpg", Frame(sw));
+                    camScroll?.ScrollToTop();
+                    bool twoCams = camChoices.Count == 3 && camChoices.Contains("Test card camera") && camChoices.Contains("Second test camera");
+                    bool testRuns = camTestText.StartsWith("The camera works", StringComparison.Ordinal);
+                    Add("camera page: its own section after Voice, lists two cameras, the test view runs, and its options",
+                        sw.PageNames.IndexOf("Camera") == 1 && twoCams && testRuns && camRows,
+                        $"pages [{string.Join(", ", sw.PageNames)}], cameras [{string.Join(", ", camChoices)}], test \"{camTestText}\", rows {camRows}");
                     brainScroll?.ScrollToTop();
 
                     // ---- the countdown itself: it goes ahead when the time runs out, and Cancel stops it

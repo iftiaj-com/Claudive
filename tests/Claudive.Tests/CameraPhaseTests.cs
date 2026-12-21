@@ -17,6 +17,7 @@ public class CameraPhaseTests
         public Task StartAsync(string? device, CancellationToken ct)
         {
             if (Fail != null) throw new CameraException(Fail);
+            Devices.Add(device);
             Starts++;
             _ = Task.Run(async () =>
             {
@@ -37,6 +38,7 @@ public class CameraPhaseTests
             return Task.CompletedTask;
         }
         public Task StopAsync() { Stops++; Latest = null; return Task.CompletedTask; }
+        public List<string?> Devices = [];
     }
 
     [Theory]
@@ -197,6 +199,50 @@ public class CameraPhaseTests
             File.WriteAllText(f, """{"CameraOffSeconds":7,"CameraPictureWidth":99}""");
             var s = AppSettings.Load(f);
             Assert.Equal((60, 768, true), (s.CameraOffSeconds, s.CameraPictureWidth, s.CameraMirror));
+        }
+        finally { File.Delete(f); }
+    }
+
+    [Fact]
+    public async Task AChangedCameraIsUsedAtOnceAndKeepsItsMode()
+    {
+        var cam = new FakeCamera();
+        var settings = new AppSettings();
+        var hub = new CameraHub(settings, cam, autoTimer: false);
+        Assert.True(await hub.OpenAsync(keepOn: true));
+        settings.CameraDevice = "usb-2";
+        await hub.SwitchDeviceAsync();
+        Assert.Equal((CameraMode.KeptOn, 2, 1), (hub.Mode, cam.Starts, cam.Stops));
+        Assert.Equal(new string?[] { null, "usb-2" }, cam.Devices);
+
+        cam.Fail = "That camera is not plugged in.";
+        await hub.SwitchDeviceAsync();
+        Assert.Equal((CameraMode.Off, "That camera is not plugged in."), (hub.Mode, hub.Problem));
+
+        await hub.SwitchDeviceAsync();          // off: nothing to switch
+        Assert.Equal(2, cam.Stops);
+    }
+
+    [Fact]
+    public async Task TheWindowCanStartHidden()
+    {
+        var settings = new AppSettings { CameraShowWindow = false };
+        var hub = new CameraHub(settings, new FakeCamera(), autoTimer: false);
+        Assert.True(await hub.OpenAsync(keepOn: false));
+        Assert.Equal((true, false), (hub.IsOn, hub.WindowShown));
+        Assert.True(await hub.OpenAsync(keepOn: false));   // "open the camera" again shows it
+        Assert.True(hub.WindowShown);
+    }
+
+    [Fact]
+    public void NewCameraSettingsHaveSafeDefaults()
+    {
+        string f = Path.Combine(Path.GetTempPath(), "claudive-cam-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            File.WriteAllText(f, """{"CameraHotkey":"not a key"}""");
+            var s = AppSettings.Load(f);
+            Assert.Equal((false, "Ctrl + Alt + C", true, true), (s.CameraHotkeyOn, s.CameraHotkey, s.CameraAutoPicture, s.CameraShowWindow));
         }
         finally { File.Delete(f); }
     }

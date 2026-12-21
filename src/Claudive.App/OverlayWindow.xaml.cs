@@ -19,7 +19,14 @@ namespace Claudive.App;
 public partial class OverlayWindow : Window
 {
     private readonly Drawing.Rectangle _bounds; // real pixels
-    private readonly bool _hideFromCapture;
+    private bool _hideFromCapture;
+
+    /// <summary>Settings > Appearance: out of screen recordings and screenshots, or in them. Takes effect at once.</summary>
+    public void SetHideFromCapture(bool hide)
+    {
+        _hideFromCapture = hide;
+        if (_hwnd != 0) Native.SetWindowDisplayAffinity(_hwnd, hide ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE);
+    }
     private readonly DispatcherTimer _haloTimer = new() { Interval = TimeSpan.FromMilliseconds(33) };
     private readonly DispatcherTimer _captionTimer = new();
     private readonly List<(UIElement Element, DateTime Until, int Group)> _marks = [];

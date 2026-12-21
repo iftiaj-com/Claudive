@@ -74,6 +74,7 @@ public sealed class CameraHub : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            bool wasOff = Mode == CameraMode.Off;
             if (Mode == CameraMode.Off)
             {
                 try { await Source.StartAsync(_settings.CameraDevice.Length > 0 ? _settings.CameraDevice : null, ct).ConfigureAwait(false); }
@@ -89,7 +90,7 @@ public sealed class CameraHub : IDisposable
             else if (keepOn && Mode != CameraMode.KeptOn) Activity?.Invoke("camera: kept on");
             Problem = null;
             Mode = keepOn || Mode == CameraMode.KeptOn ? CameraMode.KeptOn : CameraMode.Open;
-            WindowShown = true;
+            WindowShown = wasOff ? _settings.CameraShowWindow : true;
             _lastUse = _now();
             Changed?.Invoke();
             return true;
@@ -126,6 +127,37 @@ public sealed class CameraHub : IDisposable
             try { await Source.StopAsync().ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OutOfMemoryException) { }
             Activity?.Invoke("camera: " + why);
+            Changed?.Invoke();
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// After the camera choice changed: a camera that is on moves to the new one and keeps its mode.
+    /// If the new one does not start, the camera turns off and Problem says why.
+    /// </summary>
+    public async Task SwitchDeviceAsync(CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (Mode == CameraMode.Off) return;
+            try { await Source.StopAsync().ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+            try
+            {
+                await Source.StartAsync(_settings.CameraDevice.Length > 0 ? _settings.CameraDevice : null, ct).ConfigureAwait(false);
+                Problem = null;
+                _lastUse = _now();
+                Activity?.Invoke("camera: switched to the chosen camera");
+            }
+            catch (CameraException ex)
+            {
+                Mode = CameraMode.Off;
+                WindowShown = false;
+                Problem = ex.Message;
+                Activity?.Invoke("camera: could not switch: " + ex.Message);
+            }
             Changed?.Invoke();
         }
         finally { _gate.Release(); }

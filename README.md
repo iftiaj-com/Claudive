@@ -263,10 +263,22 @@ says what it did: "Okay, I stopped." or "Okay, picking up where I left off."
   text is not written to it.
 - The bar and overlay can be hidden from screen capture (on by default).
 
+## Claudive in screen recordings
+
+Settings > Appearance > **Show Claudive in screen recordings and screenshots** (off by default).
+Off: the bar, orb, captions, drawings, pointer glow, screen edge, messages, confirm window and
+camera window stay out of recordings, screenshots and screen sharing. On: they show, which suits
+demos and tutorials. The change takes effect when Settings is saved.
+
+Claude's own screenshots leave Claudive out either way. With the switch on, Claudive's windows are
+left out of capture for the moment each of Claude's screenshots is taken (one per look or step),
+then put back. A recording can show a very short gap in Claudive's windows at those moments.
+
 ## Usage
 
-The bar shows Claudive's tokens today and the plan's 5-hour use. Settings > Brain > Usage
-holds the rest:
+The bar shows Claudive's tokens today and the plan's 5-hour use. Settings > Appearance >
+Usage on the bar has a switch for each (both on by default); with both off, the bar shows
+neither. Settings > Brain > Usage holds the rest:
 
 - **Plan use:** the 5-hour and weekly percentages and when they reset. The `claude` program
   sends them with each request as a `rate_limit_event` line (seen with claude 2.1.353). This
@@ -632,13 +644,23 @@ Claudive has its own floating camera window, so the Windows Camera app is not ne
 - Claude gets still pictures, never video: the `claude` program takes pictures, not a stream.
   Claude can turn the camera on only when your own request asks for the camera, for you to be
   seen, or for what you hold.
-- The window is always kept out of screenshots, so it never shows in the screen pictures. It
-  shows a mirror view by default; Claude gets the real view.
+- The window never shows in Claude's screen pictures. In your own recordings and screenshots it
+  follows Settings > Appearance (see below). It shows a mirror view by default; Claude gets the
+  real view.
 - Pictures stay in memory only. The log notes "camera: picture sent" and the size, nothing more.
 - Stop, Esc twice and closing Claudive turn the camera off.
-- Settings > Brain > Camera: which camera, turn-off time, picture size (Small 512, Medium 768,
-  Large 1024 px wide) and mirror view. Anthropic's vision guide gives about width × height ÷ 750
-  tokens a picture, so Medium is about 440 to 590 tokens.
+- Settings > Camera (after Voice):
+  - **Camera**: every camera Windows finds is listed; two of the same model get a number.
+    "Look again" finds one plugged in later. "Test" shows it live in Settings (the camera
+    window turns off for the test, since two views cannot share a camera). A new choice is
+    used at once if the camera is on.
+  - **Turn off after** (30 s, 1 min, 5 min) and an optional **Camera hotkey** (off by default,
+    Ctrl + Alt + C) that turns the camera on, or off when it is on.
+  - **Open the camera when I ask** (on): a question about what you hold opens the camera. Off:
+    pictures go only while the camera is already on.
+  - **Picture size** (Small 512, Medium 768, Large 1024 px wide). Anthropic's vision guide gives
+    about width × height ÷ 750 tokens a picture, so Medium is about 440 to 590 tokens.
+  - **Show the window**, **Mirror view**, and **Window position: Put it back**.
 - It uses Windows' own camera support (`Windows.Media.Capture`), so the app now targets Windows 10
   version 2004 (build 19041) or later. That adds `Microsoft.Windows.SDK.NET.dll` (about 25 MB).
 - If Windows blocks it, turn on Settings > Privacy & security > Camera > Let desktop apps access

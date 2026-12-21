@@ -78,8 +78,9 @@ public sealed class CameraWindow : Window
             _hwnd = new WindowInteropHelper(this).Handle;
             long ex = Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE);
             Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, (nint)(ex | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW));
-            // Always out of screenshots: Claude gets the camera as its own picture, never inside the screen one.
-            Native.SetWindowDisplayAffinity(_hwnd, Native.WDA_EXCLUDEFROMCAPTURE);
+            // Out of recordings unless Settings > Appearance lets Claudive show in them. Claude's screenshots
+            // leave it out either way: Claude gets the camera as its own picture, never inside the screen one.
+            ApplyCaptureSetting();
         };
         Place();
     }
@@ -107,8 +108,16 @@ public sealed class CameraWindow : Window
     }
 
     /// <summary>For the self-test's picture only: lets screenshots show the window for a moment.</summary>
-    internal void AllowCaptureForTest(bool allow) =>
-        Native.SetWindowDisplayAffinity(_hwnd, allow ? Native.WDA_NONE : Native.WDA_EXCLUDEFROMCAPTURE);
+    internal void AllowCaptureForTest(bool allow)
+    {
+        if (allow) Native.SetWindowDisplayAffinity(_hwnd, Native.WDA_NONE);
+        else ApplyCaptureSetting();
+    }
+
+    public void ApplyCaptureSetting()
+    {
+        if (_hwnd != 0) Native.SetWindowDisplayAffinity(_hwnd, _settings.HideFromCapture ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE);
+    }
 
     /// <summary>The window's handle, for the self-test.</summary>
     internal nint Handle => _hwnd;

@@ -62,7 +62,10 @@ public static class TeachWatch
     /// <summary>A small grey picture of one monitor, for spotting change.</summary>
     public static byte[] Thumb(Rectangle monitor)
     {
-        using var bmp = ScreenCapture.CaptureScaled(monitor, new Size(ThumbWidth, ThumbHeight), highQuality: true);
+        Bitmap bmp;
+        using (Claudive.Core.Screen.OwnWindows.HideForCapture())
+            bmp = ScreenCapture.CaptureScaled(monitor, new Size(ThumbWidth, ThumbHeight), highQuality: true);
+        using var _ = bmp;
         return Grey(bmp);
     }
 

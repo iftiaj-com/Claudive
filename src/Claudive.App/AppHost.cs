@@ -77,6 +77,8 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
             _hooks.PushToTalkCancelled += () => Voice.CancelPushToTalk();
             _hooks.Hotkey += () => OnUi(Bar.RaiseHotkey);
             _hooks.HotkeyBinding = Keys.Read(Settings.Hotkey);
+            _hooks.CameraHotkey += () => OnUi(() => _ = CameraCommandAsync(Orchestrator.Camera.IsOn ? "off" : "open"));
+            _hooks.CameraHotkeyBinding = Settings.CameraHotkeyOn ? Keys.Read(Settings.CameraHotkey) : null;
             _hooks.Install();
         }
 
@@ -149,11 +151,17 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
 
     private void RefreshUsage()
     {
-        var today = Orchestrator.Usage.Today;
-        string text = $"{UsageMeter.Format(today.Billable)} tokens today";
-        if (Settings.DailyTokenBudget > 0) text += $" of {UsageMeter.Format(Settings.DailyTokenBudget)}";
-        if (Orchestrator.Plan.Windows.FirstOrDefault(w => w.Id == "five_hour") is { } five) text += $" \u00B7 plan {PlanUsage.Percent(five.Used)}";
-        Bar.SetUsage(text);
+        Bar.SetUsage(UsageLabel(Settings, Orchestrator.Usage.Today.Billable, Orchestrator.Plan.Windows.FirstOrDefault(w => w.Id == "five_hour")?.Used));
+    }
+
+    /// <summary>The bar's usage text, as Settings > Appearance asks: tokens, plan %, both, or nothing.</summary>
+    internal static string UsageLabel(AppSettings s, long tokens, double? planUsed)
+    {
+        var parts = new List<string>();
+        if (s.ShowTokenUsage)
+            parts.Add($"{UsageMeter.Format(tokens)} tokens today" + (s.DailyTokenBudget > 0 ? $" of {UsageMeter.Format(s.DailyTokenBudget)}" : ""));
+        if (s.ShowPlanPercent && planUsed is { } used) parts.Add($"plan {PlanUsage.Percent(used)}");
+        return string.Join(" \u00B7 ", parts);
     }
 
     private void WireBar()
@@ -472,7 +480,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
                 break;
             case "hide":
             case "show":
-                if (!hub.IsOn && key == "show") { await CameraCommandAsync("open"); return; }
+                if (!hub.IsOn && key == "show") { await CameraCommandAsync("open"); hub.SetWindow(true); return; }
                 if (!hub.IsOn) { OnUi(() => Note("The camera is already off.")); return; }
                 hub.SetWindow(key == "show");
                 OnUi(() => Note(key == "show" ? "Camera window shown." : "Camera window hidden. The camera is still on."));
@@ -483,6 +491,26 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
                 OnUi(() => Note(was ? "Camera off." : "The camera is already off."));
                 break;
         }
+    }
+
+    /// <summary>
+    /// Settings > Appearance > Show Claudive in screen recordings: the overlays (captions, drawings,
+    /// pointer glow, screen edge), their drawing close buttons and the camera window follow at once.
+    /// </summary>
+    internal void ApplyCaptureEverywhere()
+    {
+        foreach (var o in _overlays) o.SetHideFromCapture(Settings.HideFromCapture);
+        _cameraWindow?.ApplyCaptureSetting();
+        uint want = Settings.HideFromCapture ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE;
+        foreach (var h in Claudive.Core.Screen.OwnWindows.List()) Native.SetWindowDisplayAffinity(h, want);
+    }
+
+    private async Task SwitchCameraAsync()
+    {
+        var hub = Orchestrator.Camera;
+        OnUi(() => _cameraWindow?.Reset());
+        await hub.SwitchDeviceAsync();
+        OnUi(() => Note(hub.IsOn ? "Switched to the camera you chose." : hub.Problem ?? "The chosen camera did not start."));
     }
 
     private void ShowCameraState()
@@ -534,6 +562,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
     private void OpenSettings()
     {
         bool wasCompact = Settings.Compact;
+        string wasCamera = Settings.CameraDevice;
         var personal = new PersonalLink
         {
             Personal = Claudive.Core.Memory.PersonalInfo.Load(),
@@ -542,16 +571,20 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
             Run = id => _ = Orchestrator.RunTaskAsync(id),
         };
         var usage = new UsageLink { Plan = Orchestrator.Plan, Meter = Orchestrator.Usage, LogsDir = AppPaths.LogsDir };
-        var window = new SettingsWindow(Settings, Voice.EngineName, Account, personal, usage) { Topmost = Bar.Topmost || Orb.IsVisible };
+        var window = new SettingsWindow(Settings, Voice.EngineName, Account, personal, usage) { Topmost = Bar.Topmost || Orb.IsVisible, Camera = Orchestrator.Camera };
         if (window.ShowDialog() != true) return;
         Bar.ApplyCaptureSetting();
         Orb.ApplyCaptureSetting();
         Orb.ApplyAvatar();
         Confirm.ApplyCaptureSetting();
         Toast.ApplyCaptureSetting();
+        ApplyCaptureEverywhere();
         if (Settings.Compact != wasCompact) { if (Settings.Compact) Collapse(); else Expand(focus: false); }
         ApplyActing(Orchestrator.State is AgentState.Thinking or AgentState.Acting or AgentState.Confirming);
         if (_hooks != null) _hooks.HotkeyBinding = Keys.Read(Settings.Hotkey);
+        if (_hooks != null) _hooks.CameraHotkeyBinding = Settings.CameraHotkeyOn ? Keys.Read(Settings.CameraHotkey) : null;
+        if (Settings.CameraDevice != wasCamera && Orchestrator.Camera.IsOn) _ = SwitchCameraAsync();
+        ShowCameraState(); // mirror view and the rest take effect at once
         ApplyVoice();
         Bar.RefreshLabels();
         RefreshUsage();

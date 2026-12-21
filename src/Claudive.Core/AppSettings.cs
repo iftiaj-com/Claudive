@@ -193,6 +193,14 @@ public sealed class AppSettings
     public static readonly int[] CameraOffChoices = [30, 60, 300];
     /// <summary>The camera window shows a mirror view, like a video call. Claude gets the real view.</summary>
     public bool CameraMirror { get; set; } = true;
+    /// <summary>A question about what the user holds opens the camera by itself and sends a picture.</summary>
+    public bool CameraAutoPicture { get; set; } = true;
+    /// <summary>The floating window shows when the camera turns on (it can be hidden either way).</summary>
+    public bool CameraShowWindow { get; set; } = true;
+    /// <summary>A shortcut that turns the camera on, or off when it is on.</summary>
+    public bool CameraHotkeyOn { get; set; }
+    public string CameraHotkey { get; set; } = DefaultCameraHotkey;
+    public const string DefaultCameraHotkey = "Ctrl + Alt + C";
     /// <summary>Width of the picture sent to Claude.</summary>
     public int CameraPictureWidth { get; set; } = 768;
     public static readonly (int Width, string Name, string Note)[] CameraPictureSizes =
@@ -268,6 +276,10 @@ public sealed class AppSettings
     public static readonly int[] DrawChoices = [5, 10, 20, 30, 0];
     /// <summary>The ring that follows the pointer while Claude works.</summary>
     public bool PointerGlow { get; set; } = true;
+    /// <summary>The bar shows today's token count.</summary>
+    public bool ShowTokenUsage { get; set; } = true;
+    /// <summary>The bar shows how much of the plan's 5-hour window is used.</summary>
+    public bool ShowPlanPercent { get; set; } = true;
 
     /// <summary>The toast time for a mode, in seconds; 0 means it stays until the next toast or a close.</summary>
     public double ToastSecondsFor(string mode) => mode switch { "teach" => ToastTeach, "ask" => ToastAsk, _ => ToastDo };
@@ -348,6 +360,7 @@ public sealed class AppSettings
         if (!CameraOffChoices.Contains(CameraOffSeconds)) CameraOffSeconds = 60;
         if (!CameraPictureSizes.Any(x => x.Width == CameraPictureWidth)) CameraPictureWidth = 768;
         CameraDevice ??= "";
+        CameraHotkey = CleanKeys(CameraHotkey, DefaultCameraHotkey);
         AttachScreenToCommand = true;
         QuickOpen = true;
         AwakeMinutes = Math.Clamp(AwakeMinutes, 1, 30);
