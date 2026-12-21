@@ -1,9 +1,5 @@
 # Claudive
 
-> The app was called "ClaudeDive" before. On its first start under the new
-> name, the old data folder `%LOCALAPPDATA%\ClaudeDive` is moved to
-> `%LOCALAPPDATA%\Claudive`, so settings, usage, tasks, memory and logs carry over.
-
 A Windows app that lets Claude work your PC from spoken or typed words. It runs on
 your Claude subscription: the app starts the `claude` program that is already
 installed and signed in on this PC. No API key is used.
