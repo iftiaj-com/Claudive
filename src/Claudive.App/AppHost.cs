@@ -40,7 +40,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
     private bool _wasBusy;
     private bool _dictationShown;
 
-    public AppHost(AppSettings settings, bool withTray = true, bool withHooks = true)
+    public AppHost(AppSettings settings, bool withTray = true, bool withHooks = true, Claudive.Core.Camera.ICameraSource? camera = null)
     {
         Settings = settings;
         _ui = Dispatcher.CurrentDispatcher;
@@ -56,9 +56,13 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
             IsConfirmPending = () => Confirm.Pending,
             IsPaused = () => Orchestrator.State == AgentState.Paused,
             IsMuted = () => _speaker.IsSpeaking,
+            SpokenText = () => _speaker.SpokenText,
         };
+        ApplyVoice();
 
+        Orchestrator.Camera.Source = camera ?? new WinCamera();
         WireOrchestrator();
+        WireCamera();
         WireBar();
         WireVoice();
         WireOrb();
@@ -67,8 +71,14 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         {
             _hooks = new InputHooks();
             _hooks.UserActivity += () => Orchestrator.UserTookOver();
-            _hooks.DoubleEscape += () => { if (Orchestrator.IsBusy || Orchestrator.IsWatching || Orchestrator.State == AgentState.Paused) Stop(); };
+            _hooks.DoubleEscape += () => { if (Orchestrator.IsBusy || Orchestrator.IsWatching || Orchestrator.State == AgentState.Paused || Orchestrator.Camera.IsOn) Stop(); };
+            _hooks.Escape += () => OnUi(() => { if (Confirm.CountingDown) AnswerQuestion(false, "pressed Esc"); });
             _hooks.PushToTalk += down => Voice.SetPushToTalk(down);
+            _hooks.PushToTalkCancelled += () => Voice.CancelPushToTalk();
+            _hooks.Hotkey += () => OnUi(Bar.RaiseHotkey);
+            _hooks.HotkeyBinding = Keys.Read(Settings.Hotkey);
+            _hooks.CameraHotkey += () => OnUi(() => _ = CameraCommandAsync(Orchestrator.Camera.IsOn ? "off" : "open"));
+            _hooks.CameraHotkeyBinding = Settings.CameraHotkeyOn ? Keys.Read(Settings.CameraHotkey) : null;
             _hooks.Install();
         }
 
@@ -92,6 +102,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
 
     public async Task StartAsync()
     {
+        PruneLogs();
         RefreshUsage();
         Bar.SetNote("Starting…");
         await Orchestrator.StartAsync();
@@ -134,16 +145,23 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         });
         Orchestrator.ReplyDelta += delta => OnUi(() => Bar.AppendReply(delta));
         Orchestrator.UsageChanged += () => OnUi(RefreshUsage);
-        Orchestrator.SetupChanged += () => OnUi(() => Bar.ShowSetup(Orchestrator.SetupProblem));
+        Orchestrator.SetupChanged += () => { OnUi(() => Bar.ShowSetup(Orchestrator.SetupProblem)); _account?.RaiseChanged(); };
         Orchestrator.InputActive += active => { if (_hooks != null) _hooks.WatchUser = active && Settings.PauseOnUserInput; };
     }
 
     private void RefreshUsage()
     {
-        var today = Orchestrator.Usage.Today;
-        string text = $"{UsageMeter.Format(today.Billable)} tokens today";
-        if (Settings.DailyTokenBudget > 0) text += $" of {UsageMeter.Format(Settings.DailyTokenBudget)}";
-        Bar.SetUsage(text);
+        Bar.SetUsage(UsageLabel(Settings, Orchestrator.Usage.Today.Billable, Orchestrator.Plan.Windows.FirstOrDefault(w => w.Id == "five_hour")?.Used));
+    }
+
+    /// <summary>The bar's usage text, as Settings > Appearance asks: tokens, plan %, both, or nothing.</summary>
+    internal static string UsageLabel(AppSettings s, long tokens, double? planUsed)
+    {
+        var parts = new List<string>();
+        if (s.ShowTokenUsage)
+            parts.Add($"{UsageMeter.Format(tokens)} tokens today" + (s.DailyTokenBudget > 0 ? $" of {UsageMeter.Format(s.DailyTokenBudget)}" : ""));
+        if (s.ShowPlanPercent && planUsed is { } used) parts.Add($"plan {PlanUsage.Percent(used)}");
+        return string.Join(" \u00B7 ", parts);
     }
 
     private void WireBar()
@@ -161,7 +179,8 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
                 }
             }
             // "Close the message" and Claudive's other own commands, typed like spoken.
-            if (Claudive.Core.Voice.VoiceRouter.AppCommandFor(text) is "toast:close") { RunAppCommand("toast:close"); return; }
+            // Typed: closing the message, caption size and color, and clearing drawings act here at once.
+            if (Claudive.Core.Voice.VoiceRouter.AppCommandFor(text) is { } typedKey && (typedKey == "toast:close" || typedKey == "drawings" || typedKey.StartsWith("caption:") || typedKey.StartsWith("camera:"))) { RunAppCommand(typedKey); return; }
 
             // "Stop", "that's enough", "keep going": typed while Claude works, they act at once like spoken ones.
             bool paused = Orchestrator.State == AgentState.Paused;
@@ -212,10 +231,15 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         // Read the screen while the words are turned into text, so a spoken request does not wait for it.
         // Not while dictating or answering a question: those never need a look.
         Voice.SpeechEnded += () => { if (!Voice.Router.Dictating && !Confirm.Pending) Orchestrator.PrepareLook(); };
+        // Start a plain "open X" at the first pause, before the sentence is final.
+        Voice.Settling += soFar => { if (!Confirm.Pending && Voice.RequestSoFar(soFar) is { } req) Orchestrator.OpenEarly(req); };
+        // Speaking over Claudive's voice (or holding the talk key) silences it.
+        Voice.CutIn += () => _speaker.Silence();
         Voice.StopRequested += Stop;
         Voice.ResumeRequested += () => _ = Orchestrator.ResumeAsync();
         Voice.ConfirmAnswered += allow => OnUi(() => AnswerQuestion(allow, "said"));
-        Voice.Woke += () => OnUi(() => Bar.SetNote("Listening. Say what you need."));
+        Voice.Woke += () => OnUi(() => Bar.SetNote($"Listening for {Minutes(Settings.AwakeMinutes)}. Say what you need, or \u201Cgo to sleep\u201D."));
+        Voice.Slept += () => OnUi(() => Bar.SetNote("Sleeping. Say \u201CHey Claude\u201D to wake me."));
         Voice.AppCommand += key => OnUi(() => RunAppCommand(key));
         Voice.DictationChanged += on => OnUi(() =>
         {
@@ -308,6 +332,25 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
                 TrySave();
                 Note($"Effort set to {arg}. It applies from the next request.");
                 break;
+            case "caption":
+                if (arg is "bigger" or "smaller")
+                {
+                    bool moved = Settings.StepCaptionSize(arg == "bigger" ? 1 : -1);
+                    TrySave();
+                    ShowCaption(moved ? $"Captions are {AppSettings.CaptionSizes.First(x => x.Id == Settings.CaptionSize).Name.ToLowerInvariant()} now."
+                                      : arg == "bigger" ? "Captions are already at the largest size." : "Captions are already at the normal size.", speak: false);
+                }
+                else if (arg.StartsWith("color:"))
+                {
+                    Settings.CaptionColor = arg[6..];
+                    TrySave();
+                    ShowCaption($"Captions are {Settings.CaptionColor} now.", speak: false);
+                }
+                break;
+            case "drawings":
+                ClearDrawings();
+                Note("Drawings cleared.");
+                break;
             case "newsession":
                 Orchestrator.NewSession();
                 Bar.BeginReply();
@@ -324,13 +367,16 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
                 Note(arg switch
                 {
                     "off" => "Voice is off. Turn it on again from the mic button.",
-                    "push" => $"Push to talk: hold {Settings.PushToTalkKey} while you speak.",
+                    "push" => $"Push to talk: hold {Keys.Short(Settings.PushToTalkKey)} while you speak.",
                     "wake" => "Wake word: start with “Hey Claude”.",
                     _ => "Open mic: every sentence is sent.",
                 });
                 break;
             case "settings":
                 OpenSettings();
+                break;
+            case "camera":
+                _ = CameraCommandAsync(arg);
                 break;
             case "toast":
                 bool was = Toast.Shown != null;
@@ -387,7 +433,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
     /// <summary>Cursor halo while Claude works, and the line around the screen when that setting is on.</summary>
     internal void ApplyActing(bool busy)
     {
-        foreach (var o in Overlays()) o.SetActing(busy, Settings.ShowScreenEdge);
+        foreach (var o in Overlays()) o.SetActing(busy, Settings.ShowScreenEdge, Settings.PointerGlow);
     }
 
     internal bool ScreenEdgeShown => _overlays.Any(o => o.Glow.Visibility == Visibility.Visible);
@@ -404,6 +450,89 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         _ = Orchestrator.StopAsync();
     }
 
+    // ------------------------------------------------------------ camera
+
+    private CameraWindow? _cameraWindow;
+    /// <summary>The camera window, for the self-test.</summary>
+    internal CameraWindow? CameraWindowForTest => _cameraWindow;
+
+    private void WireCamera()
+    {
+        var hub = Orchestrator.Camera;
+        hub.Changed += () => OnUi(ShowCameraState);
+        hub.Source.FrameArrived += () => _cameraWindow?.OnFrame(hub.Source);
+        Bar.CameraChosen += key => _ = CameraCommandAsync(key);
+    }
+
+    /// <summary>Open, keep, hide, show or off: from the bar, a phrase, or the window's buttons.</summary>
+    internal async Task CameraCommandAsync(string key)
+    {
+        var hub = Orchestrator.Camera;
+        switch (key)
+        {
+            case "open":
+            case "keep":
+                if (key == "open" && hub.Mode == Claudive.Core.Camera.CameraMode.KeptOn) { hub.LetTurnOff(); OnUi(() => Note($"The camera turns off after {Settings.CameraOffSeconds} s unused now.")); return; }
+                bool ok = await hub.OpenAsync(keepOn: key == "keep");
+                OnUi(() => Note(ok ? key == "keep" ? "Camera on. It stays on until you say “turn off the camera”."
+                                                   : $"Camera on. It turns off after {Settings.CameraOffSeconds} s unused. Say “keep the camera on” to keep it."
+                                   : hub.Problem ?? "The camera did not start."));
+                break;
+            case "hide":
+            case "show":
+                if (!hub.IsOn && key == "show") { await CameraCommandAsync("open"); hub.SetWindow(true); return; }
+                if (!hub.IsOn) { OnUi(() => Note("The camera is already off.")); return; }
+                hub.SetWindow(key == "show");
+                OnUi(() => Note(key == "show" ? "Camera window shown." : "Camera window hidden. The camera is still on."));
+                break;
+            case "off":
+                bool was = hub.IsOn;
+                await hub.TurnOffAsync();
+                OnUi(() => Note(was ? "Camera off." : "The camera is already off."));
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Settings > Appearance > Show Claudive in screen recordings: the overlays (captions, drawings,
+    /// pointer glow, screen edge), their drawing close buttons and the camera window follow at once.
+    /// </summary>
+    internal void ApplyCaptureEverywhere()
+    {
+        foreach (var o in _overlays) o.SetHideFromCapture(Settings.HideFromCapture);
+        _cameraWindow?.ApplyCaptureSetting();
+        uint want = Settings.HideFromCapture ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE;
+        foreach (var h in Claudive.Core.Screen.OwnWindows.List()) Native.SetWindowDisplayAffinity(h, want);
+    }
+
+    private async Task SwitchCameraAsync()
+    {
+        var hub = Orchestrator.Camera;
+        OnUi(() => _cameraWindow?.Reset());
+        await hub.SwitchDeviceAsync();
+        OnUi(() => Note(hub.IsOn ? "Switched to the camera you chose." : hub.Problem ?? "The chosen camera did not start."));
+    }
+
+    private void ShowCameraState()
+    {
+        var hub = Orchestrator.Camera;
+        Bar.SetCamera(hub.Mode, hub.WindowShown);
+        if (!hub.IsOn)
+        {
+            if (_cameraWindow != null) { _cameraWindow.Hide(); _cameraWindow.Reset(); }
+            return;
+        }
+        if (_cameraWindow == null)
+        {
+            _cameraWindow = new CameraWindow(Settings);
+            _cameraWindow.HideClicked += () => _ = CameraCommandAsync("hide");
+            _cameraWindow.CloseClicked += () => _ = CameraCommandAsync("off");
+        }
+        _cameraWindow.SetState(hub.Mode, hub.SecondsLeft, hub.Problem);
+        if (hub.WindowShown && !_cameraWindow.IsVisible) { _cameraWindow.Show(); _cameraWindow.OnFrame(hub.Source); }
+        else if (!hub.WindowShown && _cameraWindow.IsVisible) _cameraWindow.Hide();
+    }
+
     private void TrySave()
     {
         try { Settings.Save(); } catch { }
@@ -415,12 +544,7 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         bool ok = await Task.Run(() => Voice.SetMode(mode));
         Settings.VoiceMode = ok ? Voice.Mode : "off";
         if (save) TrySave();
-        int vk = 0;
-        if (Settings.VoiceMode == "push")
-        {
-            try { vk = KeyParser.ParseKey(Settings.PushToTalkKey); } catch (FormatException) { }
-        }
-        if (_hooks != null) _hooks.PushToTalkVk = vk;
+        if (_hooks != null) _hooks.PushToTalkBinding = Settings.VoiceMode == "push" ? Keys.Read(Settings.PushToTalkKey) : null;
         OnUi(() =>
         {
             Bar.RefreshLabels();
@@ -428,41 +552,120 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         });
     }
 
+    /// <summary>The reply voice and its speed, from Settings.</summary>
+    private void ApplyVoice()
+    {
+        _speaker.VoiceName = Settings.SpeakVoice;
+        _speaker.Rate = Settings.SpeakRate;
+    }
+
     private void OpenSettings()
     {
         bool wasCompact = Settings.Compact;
-        var window = new SettingsWindow(Settings, Voice.EngineName) { Topmost = Bar.Topmost || Orb.IsVisible };
+        string wasCamera = Settings.CameraDevice;
+        var personal = new PersonalLink
+        {
+            Personal = Claudive.Core.Memory.PersonalInfo.Load(),
+            Tasks = Orchestrator.Tasks,
+            Memory = Orchestrator.Memory,
+            Run = id => _ = Orchestrator.RunTaskAsync(id),
+        };
+        var usage = new UsageLink { Plan = Orchestrator.Plan, Meter = Orchestrator.Usage, LogsDir = AppPaths.LogsDir };
+        var window = new SettingsWindow(Settings, Voice.EngineName, Account, personal, usage) { Topmost = Bar.Topmost || Orb.IsVisible, Camera = Orchestrator.Camera };
         if (window.ShowDialog() != true) return;
         Bar.ApplyCaptureSetting();
         Orb.ApplyCaptureSetting();
         Orb.ApplyAvatar();
         Confirm.ApplyCaptureSetting();
         Toast.ApplyCaptureSetting();
+        ApplyCaptureEverywhere();
         if (Settings.Compact != wasCompact) { if (Settings.Compact) Collapse(); else Expand(focus: false); }
         ApplyActing(Orchestrator.State is AgentState.Thinking or AgentState.Acting or AgentState.Confirming);
-        if (!Bar.RegisterHotkey()) Bar.SetNote($"The hotkey {Settings.Hotkey} is taken by another app.");
+        if (_hooks != null) _hooks.HotkeyBinding = Keys.Read(Settings.Hotkey);
+        if (_hooks != null) _hooks.CameraHotkeyBinding = Settings.CameraHotkeyOn ? Keys.Read(Settings.CameraHotkey) : null;
+        if (Settings.CameraDevice != wasCamera && Orchestrator.Camera.IsOn) _ = SwitchCameraAsync();
+        ShowCameraState(); // mirror view and the rest take effect at once
+        ApplyVoice();
         Bar.RefreshLabels();
         RefreshUsage();
+        PruneLogs();
         _ = ApplyVoiceModeAsync(Settings.VoiceMode);
     }
 
-    /// <summary>Opens a terminal where the user signs in. Claudive never handles the sign-in itself.</summary>
+    /// <summary>Deletes action-log days older than Settings > Safety > Keep the log for.</summary>
+    private void PruneLogs()
+    {
+        int removed = Claudive.Core.Tools.LogFiles.Prune(AppPaths.LogsDir, Settings.LogKeepDays, DateTime.Now);
+        if (removed > 0) Orchestrator.Log.Write($"removed {removed} old log day(s), keeping {Settings.LogKeepDays} days");
+    }
+
+    private ClaudeAccountLink? _account;
+    private CancellationTokenSource? _signInWait;
+
+    /// <summary>The Claude account, for the Brain page: its state, sign in and sign out.</summary>
+    public ClaudeAccountLink Account => _account ??= new ClaudeAccountLink
+    {
+        Current = () => Orchestrator.Account,
+        SignIn = OpenLoginTerminal,
+        SignOut = async () =>
+        {
+            _signInWait?.Cancel();
+            await Orchestrator.SignOutAsync();
+            OnUi(() => Bar.SetNote("Signed out of Claude."));
+            _account?.RaiseChanged();
+        },
+        Waiting = () => _signInWait is { IsCancellationRequested: false },
+    };
+
+    /// <summary>
+    /// Opens Claude's own sign-in for Claudive's folder, in a terminal and the browser. Claudive never
+    /// handles the password. It then checks every few seconds and connects by itself once it is done.
+    /// </summary>
     private void OpenLoginTerminal()
     {
         string? claude = Orchestrator.ClaudePath ?? ClaudeCli.Locate(Settings);
         if (claude == null) { Bar.SetNote("The claude program was not found."); return; }
         try
         {
-            Process.Start(new ProcessStartInfo("cmd.exe", $"/k \"\"{claude}\" auth login\"") { UseShellExecute = true });
-            Bar.SetNote("Finish the sign-in in the terminal, then press Check again.");
+            ClaudeCli.StartLogin(claude, Settings.AllowApiKeyEnv);
+            Bar.SetNote("Finish signing in in your browser. Claudive connects by itself.");
         }
         catch (Exception ex)
         {
-            Bar.SetNote("The terminal could not be opened: " + ex.Message);
+            Bar.SetNote("The sign-in could not be opened: " + ex.Message);
+            return;
         }
+        _signInWait?.Cancel();
+        var wait = _signInWait = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        Account.RaiseChanged();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!wait.IsCancellationRequested)
+                {
+                    await Task.Delay(3000, wait.Token);
+                    var a = await ClaudeCli.GetAuthStatusAsync(claude, Settings.AllowApiKeyEnv, wait.Token);
+                    if (!a.LoggedIn) continue;
+                    await Orchestrator.CheckSetupAsync();
+                    Orchestrator.Log.Write("signed in to Claude");
+                    OnUi(() => Bar.SetNote("Connected to Claude."));
+                    break;
+                }
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                wait.Cancel();
+                _account?.RaiseChanged();
+            }
+        });
     }
 
     // ------------------------------------------------------------ overlays
+
+    /// <summary>The overlay on each screen (for the self-test).</summary>
+    internal List<OverlayWindow> OverlaysForTest => Overlays();
 
     private List<OverlayWindow> Overlays()
     {
@@ -484,14 +687,31 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
 
     // ------------------------------------------------------------ IAgentUi
 
-    public void ShowClick(int x, int y) => OnUi(() => OverlayAt(x, y).Ripple(x, y));
+    // Where Claude last clicked or drew, for captions shown next to its work.
+    private (System.Drawing.Point At, DateTime When)? _workPoint;
+
+    public void ShowClick(int x, int y)
+    {
+        _workPoint = (new System.Drawing.Point(x, y), DateTime.UtcNow);
+        OnUi(() => OverlayAt(x, y).Ripple(x, y));
+    }
 
     public void ShowAnnotations(IReadOnlyList<Annotation> shapes, double seconds, bool clearFirst) => OnUi(() =>
     {
         if (clearFirst) foreach (var o in Overlays()) o.ClearMarks();
-        foreach (var a in shapes)
-            OverlayAt(a.Bounds.Left + a.Bounds.Width / 2, a.Bounds.Top + a.Bounds.Height / 2).AddMark(a, seconds);
+        // Each screen gets its shapes as one drawing, with one × to remove it.
+        foreach (var onScreen in shapes.Select(a => a with { Color = a.Color ?? Settings.DrawColor })
+                                       .GroupBy(a => OverlayAt(a.Bounds.Left + a.Bounds.Width / 2, a.Bounds.Top + a.Bounds.Height / 2)))
+            onScreen.Key.AddMarks(onScreen.ToList(), seconds);
+        if (shapes.Count > 0)
+        {
+            var b = shapes[0].Bounds;
+            _workPoint = (new System.Drawing.Point(b.Left + b.Width / 2, b.Bottom), DateTime.UtcNow);
+        }
     });
+
+    /// <summary>Removes all of Claude's drawings, on every screen.</summary>
+    public void ClearDrawings() => OnUi(() => { foreach (var o in Overlays()) o.ClearMarks(); });
 
     public void ShowCaption(string text, bool speak)
     {
@@ -499,7 +719,12 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         {
             Native.GetCursorPos(out var p);
             foreach (var o in Overlays()) o.HideCaption();
-            Toast.Show(text, OverlayAt(p.X, p.Y).ScreenBounds);
+            // Next to Claude's work: where it last clicked or drew in the last 20 seconds, else the pointer.
+            System.Drawing.Point? near = null;
+            if (Settings.CaptionPlace == "near")
+                near = _workPoint is { } wp && (DateTime.UtcNow - wp.When).TotalSeconds < 20 ? wp.At : new System.Drawing.Point(p.X, p.Y);
+            var at = near ?? new System.Drawing.Point(p.X, p.Y);
+            Toast.Show(text, OverlayAt(at.X, at.Y).ScreenBounds, near);
             Bar.SetReply(text);
         });
         if (speak && Settings.SpeakReplies) _speaker.Speak(text);
@@ -512,9 +737,18 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         return await pending;
     }
 
+    public async Task<bool> CountdownAsync(string question, int seconds, CancellationToken ct)
+    {
+        if (AutoConfirm != null) return AutoConfirm("countdown: " + question);
+        var pending = await _ui.InvokeAsync(() => Confirm.Countdown(question, seconds, ct));
+        return await pending;
+    }
+
     public async ValueTask DisposeAsync()
     {
         _foregroundTimer.Stop();
+        try { await Orchestrator.Camera.TurnOffAsync("off: Claudive closed"); } catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        Orchestrator.Camera.Dispose();
         _hooks?.Dispose();
         _tray?.Dispose();
         Voice.Dispose();
@@ -526,4 +760,6 @@ public sealed class AppHost : IAgentUi, IAsyncDisposable
         Toast.Close();
         await Orchestrator.DisposeAsync();
     }
+
+    private static string Minutes(int m) => m == 1 ? "1 minute" : $"{m} minutes";
 }

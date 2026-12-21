@@ -19,7 +19,7 @@ namespace Claudive.Core.Tools;
 /// </summary>
 public sealed class PcTools(
     AppSettings settings, InputDriver input, UiaReader uia, WindowManager windows,
-    SafetyGate gate, IAgentUi ui, Routines routines, ActionLog log)
+    SafetyGate gate, IAgentUi ui, Claudive.Core.Memory.TaskStore tasks, ActionLog log)
 {
     /// <summary>Cancelled when the user presses Stop.</summary>
     public Func<CancellationToken> StopToken { get; set; } = () => CancellationToken.None;
@@ -128,6 +128,13 @@ public sealed class PcTools(
             }}
             """), LookAsync));
 
+        server.Register(new McpTool("camera",
+            "Claudive's own camera and its floating camera window (part of Claudive, not a separate app; the windows tool cannot see it). " +
+            "look: a fresh picture from the webcam (camera must be on). off: turn the camera off and close its window. hide / show: hide or show the window, the camera stays on. " +
+            "on / keep_on: turn it on (keep_on stays on until turned off); allowed only when the user's own request asks for the camera. " +
+            "When the user asks to close, stop, hide or open the camera or its window, do it with this tool at once, then say in a few words what you did.",
+            Schema("""{"type":"object","properties":{"action":{"type":"string","enum":["look","off","hide","show","on","keep_on"],"description":"Default look."}}}"""), CameraAsync));
+
         server.Register(new McpTool("act",
             "Run mouse and keyboard steps in order, then return a fresh screenshot once the screen has settled. Put every step you are sure of into one call. " +
             "Steps: {\"do\":\"click\",\"el\":\"e3\"} or {\"do\":\"click\",\"x\":100,\"y\":200,\"button\":\"left|right|middle\",\"count\":1,\"mods\":\"ctrl\"}; " +
@@ -158,12 +165,41 @@ public sealed class PcTools(
             {"type":"object","required":["target"],"properties":{
               "target":{"type":"string"},
               "args":{"type":"string","description":"Optional arguments, for example a file to open with the app."},
+              "account":{"type":"string","description":"An email address. Opens Chrome as the profile signed in with it, and Google pages (Gmail) as that account. Use it for a task's Send from account."},
               "then":{"type":"array","maxItems":25,"description":"Optional type, key and wait steps to run in the new window.","items":{"type":"object","required":["do"],"properties":{
                 "do":{"type":"string","enum":["type","key","wait"]},"text":{"type":"string"},"keys":{"type":"string"},"ms":{"type":"integer"}
               }}},
               "done":{"type":"string","description":"Only for the last step of a task whose outcome is certain once the steps run (typing, key presses, opening an app). Your short closing words to the user. If every step goes through, they are shown and the task ends at once, with no further turn. Leave it out when you need to see the result first."}
             }}
             """), (a, ct) => WithFinish(a, ct, OpenAsync)));
+
+        server.Register(new McpTool("wait",
+            "Wait on this PC until something happens, then return a fresh screenshot. You are not called in between, so this is faster than looking again and again. " +
+            "until: settled (the screen stops changing, such as a page that finished loading); change (the screen, or \"area\", changes); " +
+            "text (this text shows in the window in front or in any window title); text_gone; window (a window whose title or app name holds this text is open); window_gone. " +
+            "It ends early when the user stops.",
+            Schema("""
+            {"type":"object","required":["until"],"properties":{
+              "until":{"type":"string","enum":["settled","change","text","text_gone","window","window_gone"]},
+              "text":{"type":"string","description":"For text, text_gone, window and window_gone."},
+              "area":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4,"description":"[x1,y1,x2,y2] in screenshot pixels, for change. Default: the whole screen."},
+              "seconds":{"type":"number","description":"Longest wait. Default 15, at most 60."}
+            }}
+            """), WaitAsync));
+
+        server.Register(new McpTool("watch",
+            "Keep watching in the background after your turn ends, and tell the user when something happens, for example \"tell me when the download finishes\". " +
+            "Same conditions as wait, except settled. Text is looked for in the window in front now and in window titles. When it happens, \"message\" is shown and read to the user; you are not called. " +
+            "One watch at a time: a new one replaces the old. It ends after \"minutes\" or when the user says stop. After starting it, end your turn with a few words saying what you watch for.",
+            Schema("""
+            {"type":"object","required":["until","message"],"properties":{
+              "until":{"type":"string","enum":["change","text","text_gone","window","window_gone"]},
+              "text":{"type":"string"},
+              "area":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4,"description":"[x1,y1,x2,y2] in screenshot pixels, for change."},
+              "minutes":{"type":"number","description":"How long to keep watching. Default 30, at most 60."},
+              "message":{"type":"string","description":"What to tell the user when it happens, for example: Your download has finished."}
+            }}
+            """), WatchAsync));
 
         server.Register(new McpTool("windows",
             "List or arrange top-level windows. Actions: list, focus, minimize, maximize, restore, close, move. " +
@@ -188,17 +224,19 @@ public sealed class PcTools(
         server.Register(new McpTool("annotate",
             "Draw on the screen to show the user something, without clicking. Shapes: " +
             "{\"type\":\"circle\",\"x\":..,\"y\":..,\"r\":30} or {\"type\":\"circle\",\"el\":\"e4\"}; {\"type\":\"box\",\"x\":..,\"y\":..,\"w\":..,\"h\":..} or with \"el\"; " +
-            "{\"type\":\"arrow\",\"from\":[x,y],\"to\":[x,y]}; {\"type\":\"label\",\"x\":..,\"y\":..,\"text\":\"...\"}; {\"type\":\"highlight\",...} like box. " +
-            "Any shape may carry \"text\" and \"color\" (orange, red, green, blue, yellow). Coordinates are screenshot pixels.",
+            "{\"type\":\"arrow\",\"from\":[x,y],\"to\":[x,y]}; {\"type\":\"label\",\"x\":..,\"y\":..,\"text\":\"...\"}; {\"type\":\"highlight\",...} like box; " +
+            "{\"type\":\"underline\",...} like box, a line under it; {\"type\":\"number\",\"x\":..,\"y\":..,\"text\":\"2\"} or with \"el\", a numbered badge for steps. " +
+            "Any shape may carry \"text\" and \"color\" (orange, red, green, blue, yellow); leave color out to use the user's chosen color. " +
+            "Each drawing gets an × the user can click to remove it. Coordinates are screenshot pixels.",
             Schema("""
             {"type":"object","required":["shapes"],"properties":{
               "shapes":{"type":"array","items":{"type":"object","required":["type"],"properties":{
-                "type":{"type":"string","enum":["circle","box","arrow","label","highlight"]},
+                "type":{"type":"string","enum":["circle","box","arrow","label","highlight","underline","number"]},
                 "el":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"},"r":{"type":"number"},
                 "from":{"type":"array","items":{"type":"number"}},"to":{"type":"array","items":{"type":"number"}},
                 "text":{"type":"string"},"color":{"type":"string"}
               }}},
-              "seconds":{"type":"number","description":"How long the shapes stay. Default 10."},
+              "seconds":{"type":"number","description":"How long the shapes stay. Leave it out to use the user's setting."},
               "clear":{"type":"boolean","description":"Remove earlier shapes first. Default true."}
             }}
             """), AnnotateAsync));
@@ -213,22 +251,34 @@ public sealed class PcTools(
             """), SayAsync));
 
         server.Register(new McpTool("confirm",
-            "Ask the user to allow a step before you do it. Required before anything that sends, posts, submits, deletes, buys, pays, installs, or cannot be undone. Returns allowed or denied.",
+            "Ask the user to allow a step before you do it. Required before anything that sends, posts, submits, deletes, buys, pays, installs, or cannot be undone. Returns allowed or denied. " +
+            "Depending on the user's settings, a send may get a short countdown instead of a question; treat its result the same way.",
             Schema("""
-            {"type":"object","required":["question"],"properties":{
-              "question":{"type":"string","description":"One short line saying what will happen, for example: Send this email to Dana?"}
+            {"type":"object","required":["question","kind"],"properties":{
+              "question":{"type":"string","description":"One short line saying what will happen, for example: Send \"You won 20 ringgit!\" to Alma on WhatsApp?"},
+              "kind":{"type":"string","enum":["send","delete","buy","install","other"],"description":"send: a message, email, post, form or reply. delete: deleting or removing. buy: paying, buying, ordering, transferring. install: installing, uninstalling, restarting. other: anything else."}
             }}
             """), ConfirmAsync));
 
-        server.Register(new McpTool("routine",
-            "Named routines the user asked you to remember. Actions: list, get, save (name + steps as plain text instructions), delete.",
+        server.Register(new McpTool("task",
+            "The user's saved tasks (Settings > Brain > Tasks). Actions: list; get (by name); save (a new task, or an update when id is given; " +
+            "fill in every field you know from the conversation and the screen); note (add a dated line to what happened so far, after you run a task); delete. " +
+            "A task is a follow-up with one contact on one platform, or plain steps.",
             Schema("""
             {"type":"object","required":["action"],"properties":{
-              "action":{"type":"string","enum":["list","get","save","delete"]},
-              "name":{"type":"string"},
-              "steps":{"type":"string"}
+              "action":{"type":"string","enum":["list","get","save","note","delete"]},
+              "id":{"type":"string"},
+              "name":{"type":"string","description":"Short, like the user said it: Follow up on Tabby Migration."},
+              "triggers":{"type":"array","items":{"type":"string"},"description":"Phrases the user will say to start it. Include the name as said."},
+              "platform":{"type":"string","enum":["whatsapp","telegram","gmail","outlook","other",""]},
+              "contact":{"type":"string","description":"One person or group, and how to find them: the chat name, phone number or email address."},
+              "send_from":{"type":"string","description":"The user's own email account to send from, when it is an email task."},
+              "why":{"type":"string","description":"The goal, in one sentence."},
+              "so_far":{"type":"string","description":"A short dated brief of what has happened: what was sent, what they replied, what is still open."},
+              "steps":{"type":"string","description":"Extra steps or notes, as plain instructions."},
+              "line":{"type":"string","description":"For note: one short line about this run, for example: Sent a reminder about the migration date."}
             }}
-            """), RoutineAsync));
+            """), TaskAsync));
     }
 
     private static JsonObject Schema(string json) => (JsonObject)JsonNode.Parse(json)!;
@@ -277,6 +327,7 @@ public sealed class PcTools(
         int monitorCount = ScreenCapture.MonitorBounds().Count;
 
         byte[] jpeg;
+        using (OwnWindows.HideForCapture())
         using (var bmp = ScreenCapture.Capture(frame))
         {
             ScreenCapture.Blackout(bmp, gate.BlockedWindowRects().Select(frame.ToImage));
@@ -329,6 +380,52 @@ public sealed class PcTools(
         return new Observation(sb.ToString(), jpeg, frame, fg.Handle);
     }
 
+    /// <summary>Claudive's camera (Settings > Brain > Camera). Null in tests without one.</summary>
+    public Claudive.Core.Camera.CameraHub? Camera { get; init; }
+
+    /// <summary>The user's request being worked on, so the camera turns on only when they asked for it.</summary>
+    public Func<string>? UserRequest { get; init; }
+
+    private static readonly System.Text.RegularExpressions.Regex CameraWords =
+        new(@"\b(camera|cam|webcam|web cam|camra|camara|see me|look at me|holding|in my hands?|show you)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    private async Task<ToolResult> CameraAsync(JsonObject args, CancellationToken ct)
+    {
+        if (Camera == null) return ToolResult.Error("This copy of Claudive has no camera.");
+        string action = JsonUtil.Str(args["action"]) ?? "look";
+        var hub = Camera;
+        switch (action)
+        {
+            case "off":
+                if (!hub.IsOn) return ToolResult.Text("The camera was already off.");
+                await hub.TurnOffAsync("turned off by Claude").ConfigureAwait(false);
+                Activity?.Invoke("camera off");
+                return ToolResult.Text("The camera is off and its window is closed.");
+            case "hide":
+            case "show":
+                if (!hub.IsOn) return ToolResult.Text("The camera is off, so there is no window to " + action + ".");
+                hub.SetWindow(action == "show");
+                Activity?.Invoke("camera window " + (action == "show" ? "shown" : "hidden"));
+                return ToolResult.Text(action == "show" ? "The camera window is shown." : "The camera window is hidden; the camera is still on.");
+            case "on":
+            case "keep_on":
+                if (!CameraWords.IsMatch(UserRequest?.Invoke() ?? ""))
+                    return ToolResult.Error("The camera turns on only when the user asks for it in this request. Ask them first.");
+                if (!await hub.OpenAsync(keepOn: action == "keep_on", ct).ConfigureAwait(false))
+                    return ToolResult.Error(hub.Problem ?? "The camera did not start.");
+                Activity?.Invoke(action == "keep_on" ? "camera on, kept on" : "camera on");
+                return ToolResult.Text(action == "keep_on" ? "The camera is on and stays on until it is turned off."
+                                                           : $"The camera is on. It turns off after {settings.CameraOffSeconds} s unused.");
+        }
+        if (!hub.IsOn)
+            return ToolResult.Error("The camera is off. If the user asked you to look at something they hold, turn it on with action on.");
+        var cam = hub;
+        var jpeg = await cam.PictureAsync(openIfOff: false, ct).ConfigureAwait(false);
+        if (jpeg == null) return ToolResult.Error(cam.Problem ?? "The camera sent no picture.");
+        Activity?.Invoke("camera picture");
+        return ToolResult.Text("The user's webcam, now. This is the real view, not mirrored.").AddJpeg(jpeg);
+    }
+
     private Task<ToolResult> LookAsync(JsonObject args, CancellationToken ct)
     {
         StopToken().ThrowIfCancellationRequested();
@@ -339,6 +436,7 @@ public sealed class PcTools(
             // Small areas are enlarged up to 2x so fine print can be read.
             double scale = Math.Min(2.0, (double)settings.ScreenshotMaxEdge / Math.Max(rect.Width, rect.Height));
             var size = new Size(Math.Max(1, (int)(rect.Width * scale)), Math.Max(1, (int)(rect.Height * scale)));
+            using var shield = OwnWindows.HideForCapture();
             using var bmp = ScreenCapture.CaptureScaled(rect, size);
             var zoomFrame = new ScreenFrame(frame.Index, rect.Left, rect.Top, rect.Width, rect.Height, scale);
             ScreenCapture.Blackout(bmp, gate.BlockedWindowRects().Select(zoomFrame.ToImage));
@@ -373,6 +471,8 @@ public sealed class PcTools(
         lock (_lock) _actCts = cts;
         _abortedByUser = false;
         input.MoveDurationMs = settings.CursorMoveMs;
+        input.TypePauseMs = settings.Speed.TypePauseMs;
+        var before = lookAfter ? Snapshot(frame.Bounds) : null;
 
         windows.ReturnFocusToUserApp();
         InputActive?.Invoke(true);
@@ -425,9 +525,11 @@ public sealed class PcTools(
 
         if (lookAfter)
         {
-            try { await ScreenCapture.WaitForSettleAsync(frame.Bounds, 140, 1200, StopToken()).ConfigureAwait(false); }
+            try { await ScreenCapture.WaitForSettleAsync(frame.Bounds, settings.Speed.SettleMinMs, settings.Speed.SettleMaxMs, StopToken()).ConfigureAwait(false); }
             catch (OperationCanceledException) { throw; }
+            string changes = before != null ? DescribeChanges(before, frame) : "";
             var obs = Observe(frame.Index + 1);
+            if (changes.Length > 0) summary.Append('\n').Append(changes);
             summary.Append("\n\nScreen now:\n").Append(obs.Text);
             result.AddText(summary.ToString()).AddJpeg(obs.Jpeg);
         }
@@ -461,9 +563,20 @@ public sealed class PcTools(
                 var p = point!.Value;
                 if (gate.CheckPoint(p.X, p.Y) is { } why) return why;
                 if (el != null && settings.ConfirmRiskyActions && SafetyGate.IsRiskyLabel(el.Name)
-                    && !await AskUserAsync($"Click \"{el.Name}\"?", ct).ConfigureAwait(false))
+                    && !UseRecentAllow(ConfirmPolicy.OfLabel(el.Name))
+                    && !await AskUserAsync($"Click \"{el.Name}\"?", ct, ConfirmPolicy.OfLabel(el.Name)).ConfigureAwait(false))
                     return "the user did not allow it. Do not try another way.";
-                int clickedPid = windows.WindowAt(p.X, p.Y).Pid;
+                var target = windows.WindowAt(p.X, p.Y);
+                int clickedPid = target.Pid;
+                // Many apps (CapCut, Electron and Chromium-based ones) use the first click on a window
+                // that is not in front only to come to the front, so the button never gets it. Bring
+                // that window forward first, unless it is one of Claudive's own.
+                if (target.Handle != 0 && !windows.IsOwnWindow(target.Handle) && Native.GetForegroundWindow() is var fgNow
+                    && Native.GetAncestor(fgNow, Native.GA_ROOT) != target.Handle)
+                {
+                    windows.Focus(target.Handle);
+                    await Task.Delay(150, ct).ConfigureAwait(false);
+                }
                 input.Click(p.X, p.Y, step.Button, step.Count, step.Modifiers, ct);
                 if (clickedPid != 0) { _typingTargetPid = clickedPid; _focusMovedByKeys = false; }
                 return null;
@@ -575,21 +688,39 @@ public sealed class PcTools(
         return $"the active window is now \"{Trim(fg.Title, 50)}\" [{fg.Process}], not the app that was last seen or clicked, so nothing was typed. Call look, then go on.";
     }
 
-    /// <summary>Shows the confirm prompt. The user-first watch is off meanwhile, since the user answers with the mouse.</summary>
-    private async Task<bool> AskUserAsync(string question, CancellationToken ct)
+    // The last step the user allowed, so the button that carries it out is not asked about a second time.
+    private (RiskKind Kind, DateTime At)? _recentAllow;
+
+    /// <summary>True, once, when the user allowed a step of this kind in the last 30 seconds.</summary>
+    private bool UseRecentAllow(RiskKind kind)
     {
-        InputActive?.Invoke(false);
+        if (_recentAllow is not { } r || r.Kind != kind || kind == RiskKind.Other || DateTime.UtcNow - r.At > TimeSpan.FromSeconds(30)) return false;
+        _recentAllow = null;
+        log.Write("confirm: already allowed a moment ago");
+        return true;
+    }
+
+    /// <summary>
+    /// Asks the user, with the confirm window or, for a send when the user chose it, a countdown.
+    /// The user-first watch is off meanwhile, since the user answers with the mouse.
+    /// </summary>
+    private async Task<bool> AskUserAsync(string question, CancellationToken ct, RiskKind kind = RiskKind.Other, bool duringAct = true)
+    {
+        if (duringAct) InputActive?.Invoke(false);
         try
         {
-            log.Write("confirm asked: " + question);
-            bool ok = await ui.ConfirmAsync(question, ct).ConfigureAwait(false);
-            log.Write(ok ? "confirm: allowed" : "confirm: denied");
-            if (ok) windows.ReturnFocusToUserApp();
+            bool countdown = ConfirmPolicy.UseCountdown(settings, kind);
+            log.Write((countdown ? "countdown shown: " : "confirm asked: ") + question);
+            bool ok = countdown
+                ? await ui.CountdownAsync(question, settings.CountdownSeconds, ct).ConfigureAwait(false)
+                : await ui.ConfirmAsync(question, ct).ConfigureAwait(false);
+            log.Write(ok ? (countdown ? "countdown: went ahead" : "confirm: allowed") : (countdown ? "countdown: stopped" : "confirm: denied"));
+            if (ok) { windows.ReturnFocusToUserApp(); _recentAllow = (kind, DateTime.UtcNow); }
             return ok;
         }
         finally
         {
-            InputActive?.Invoke(true);
+            if (duringAct) InputActive?.Invoke(true);
         }
     }
 
@@ -642,6 +773,20 @@ public sealed class PcTools(
         var before = windows.Foreground();
         var (startFile, startArgs, startLabel, guessNote) = ResolveOpen(target, arguments);
         _openNote = guessNote;
+        if (JsonUtil.Str(args["account"]) is { Length: > 3 } account && account.Contains('@'))
+        {
+            // Chrome as the profile signed in with this account; Gmail as this account.
+            if (ChromeProfiles.ChromePath() is not { } chrome) return ToolResult.Error("Chrome is not installed, so the account cannot be picked by profile. Open the browser and check the account shown before sending.");
+            string url = target.Contains("://") ? target : target.Contains("gmail", StringComparison.OrdinalIgnoreCase) ? "https://mail.google.com/mail/" : target;
+            url = ChromeProfiles.WithAccount(url, account);
+            var profile = ChromeProfiles.ForEmail(account);
+            startFile = chrome;
+            startArgs = (profile != null ? $"--profile-directory=\"{profile.Folder}\" " : "") + (url.Contains("://") ? $"\"{url}\"" : "");
+            startLabel = "Chrome";
+            _openNote = profile != null
+                ? $"Opened Chrome as the profile \"{profile.Name}\", which is signed in as {account}."
+                : $"No Chrome profile is signed in as {account} as its main account, so Chrome opened in the last used profile with that account asked for. Check the account shown on screen; if it is not {account}, stop and ask the user to sign in to it in Chrome.";
+        }
 
         try
         {
@@ -657,13 +802,7 @@ public sealed class PcTools(
         if (then is { Count: > 0 })
         {
             // Wait for a new window of another app to come to the front, then type into it.
-            var sw = Stopwatch.StartNew();
-            var fg = windows.Foreground();
-            while (sw.ElapsedMilliseconds < 8000 && (fg.Handle == 0 || fg.Handle == before.Handle || windows.IsOwnWindow(fg.Handle)))
-            {
-                await Task.Delay(100, StopToken()).ConfigureAwait(false);
-                fg = windows.Foreground();
-            }
+            var (fg, _) = await WaitForOpenedAsync(before, target, startLabel, 8000, sameWindowCounts: false).ConfigureAwait(false);
             if (fg.Handle == 0 || fg.Handle == before.Handle || windows.IsOwnWindow(fg.Handle))
             {
                 var o = Observe();
@@ -691,10 +830,11 @@ public sealed class PcTools(
             return result.PrependText($"Started \"{target}\" and it came to the front as \"{Trim(fg.Title, 60)}\" [{fg.Process}].\n");
         }
 
-        var frame = _lastFrame ?? FrameFor(null);
-        await ScreenCapture.WaitForSettleAsync(frame.Bounds, 700, 3000, StopToken()).ConfigureAwait(false);
+        var (front, how) = await WaitForOpenedAsync(before, target, startLabel, 4000, sameWindowCounts: true).ConfigureAwait(false);
+        var frame = FrameFor(null);
+        await ScreenCapture.WaitForSettleAsync(frame.Bounds, front.Handle != 0 ? 250 : 700, 3000, StopToken()).ConfigureAwait(false);
         var obs = Observe();
-        return ToolResult.Text($"Started \"{target}\".\n\nScreen now:\n{obs.Text}").AddJpeg(obs.Jpeg);
+        return ToolResult.Text($"Started \"{target}\". {how}\n\nScreen now:\n{obs.Text}").AddJpeg(obs.Jpeg);
     }
 
     /// <summary>
@@ -964,7 +1104,16 @@ public sealed class PcTools(
                     shapes.Add(new Annotation("label", new Rectangle(p.X, p.Y, 1, 1), null, text ?? "", color));
                     break;
                 }
-                case "box" or "highlight":
+                case "number":
+                {
+                    Point p;
+                    if (el != null) p = new Point(el.Bounds.Left, el.Bounds.Top + el.Bounds.Height / 2);
+                    else if (x != null && y != null) p = frame.ToPhysical(x.Value, y.Value);
+                    else return Task.FromResult(ToolResult.Error("number needs x and y, or el."));
+                    shapes.Add(new Annotation("number", new Rectangle(p.X, p.Y, 1, 1), null, text ?? (shapes.Count(a => a.Type == "number") + 1).ToString(), color));
+                    break;
+                }
+                case "box" or "highlight" or "underline":
                 {
                     Rectangle bounds;
                     if (el != null) bounds = Rectangle.Inflate(el.Bounds, 4, 4);
@@ -979,10 +1128,12 @@ public sealed class PcTools(
             }
         }
 
-        double seconds = Math.Clamp(JsonUtil.Num(args["seconds"]) ?? 10, 1, 120);
+        // The user's setting when Claude does not say; 0 there means "until cleared" (an hour at most).
+        bool untilCleared = JsonUtil.Num(args["seconds"]) == null && settings.DrawSeconds == 0;
+        double seconds = untilCleared ? 3600 : Math.Clamp(JsonUtil.Num(args["seconds"]) ?? settings.DrawSeconds, 1, 120);
         ui.ShowAnnotations(shapes, seconds, JsonUtil.Bool(args["clear"]) ?? true);
         Activity?.Invoke($"draw {shapes.Count} mark{(shapes.Count == 1 ? "" : "s")} on screen");
-        return Task.FromResult(ToolResult.Text($"Drew {shapes.Count} shape(s). They stay for {seconds:0} seconds."));
+        return Task.FromResult(ToolResult.Text($"Drew {shapes.Count} shape(s). " + (untilCleared ? "They stay until the user clears them." : $"They stay for {seconds:0} seconds.")));
     }
 
     private Task<ToolResult> SayAsync(JsonObject args, CancellationToken ct)
@@ -997,36 +1148,316 @@ public sealed class PcTools(
     {
         string question = (JsonUtil.Str(args["question"]) ?? "").Trim();
         if (question.Length == 0) return ToolResult.Error("\"question\" is empty.");
-        log.Write("confirm asked: " + Trim(question, 200));
-        bool ok = await ui.ConfirmAsync(Trim(question, 240), StopToken()).ConfigureAwait(false);
-        log.Write(ok ? "confirm: allowed" : "confirm: denied");
-        if (ok) windows.ReturnFocusToUserApp();
+        var kind = ConfirmPolicy.Parse(JsonUtil.Str(args["kind"]));
+        bool ok = await AskUserAsync(Trim(question, 240), StopToken(), kind, duringAct: false).ConfigureAwait(false);
         return ToolResult.Text(ok ? "allowed" : "denied. Do not do it, and do not try another way to reach the same result.");
     }
 
-    private Task<ToolResult> RoutineAsync(JsonObject args, CancellationToken ct)
+    // ------------------------------------------------------------ watching the screen
+
+    /// <summary>What the screen looked like before an act call, to tell Claude what changed.</summary>
+    private sealed record ScreenState(nint Front, string FrontTitle, Dictionary<nint, (string Title, string Process)> Open, byte[] Thumb);
+
+    private ScreenState Snapshot(Rectangle bounds)
+    {
+        var fg = windows.Foreground();
+        var open = new Dictionary<nint, (string, string)>();
+        foreach (var w in windows.List()) open[w.Handle] = (w.Title, w.Process);
+        return new ScreenState(fg.Handle, fg.Title, open, ScreenCapture.Thumb(bounds));
+    }
+
+    /// <summary>One line on what the steps changed: windows opened or closed, the window in front, and where the screen changed.</summary>
+    private string DescribeChanges(ScreenState before, ScreenFrame frame)
+    {
+        var parts = new List<string>();
+        var now = windows.List();
+        var opened = now.Where(w => !before.Open.ContainsKey(w.Handle)).Take(3).Select(w => $"\"{Trim(w.Title, 40)}\" [{w.Process}]").ToList();
+        var closed = before.Open.Where(kv => now.All(w => w.Handle != kv.Key)).Take(3).Select(kv => $"\"{Trim(kv.Value.Title, 40)}\" [{kv.Value.Process}]").ToList();
+        if (opened.Count > 0) parts.Add("opened " + string.Join(", ", opened));
+        if (closed.Count > 0) parts.Add("closed " + string.Join(", ", closed));
+        var fg = windows.Foreground();
+        if (fg.Handle != before.Front && fg.Handle != 0 && !windows.IsOwnWindow(fg.Handle)) parts.Add($"in front now: \"{Trim(fg.Title, 50)}\" [{fg.Process}]");
+        else if (fg.Handle == before.Front && fg.Title != before.FrontTitle) parts.Add($"the window in front is now titled \"{Trim(fg.Title, 50)}\"");
+        if (ScreenCapture.ChangedArea(before.Thumb, ScreenCapture.Thumb(frame.Bounds), frame.Bounds) is { } area)
+        {
+            var a = frame.ToImage(area.Left, area.Top);
+            var b = frame.ToImage(area.Right, area.Bottom);
+            parts.Add(area.Width * area.Height > frame.Bounds.Width * frame.Bounds.Height * 0.8 ? "most of the screen changed" : $"the screen changed in ({a.X},{a.Y})-({b.X},{b.Y})");
+        }
+        else parts.Add("no big change on screen (small changes such as typed letters may not count)");
+        return "Changes: " + string.Join("; ", parts) + ".";
+    }
+
+    /// <summary>
+    /// After a start, waits for a new window to come to the front. Windows often opens an app that
+    /// was already running behind the others (Settings is one): then its window is brought forward.
+    /// Returns the window in front (Handle 0 when none came) and a sentence for Claude.
+    /// </summary>
+    private async Task<((nint Handle, string Title, string Process, int Pid) Front, string How)> WaitForOpenedAsync(
+        (nint Handle, string Title, string Process, int Pid) before, string target, string label, int maxMs, bool sameWindowCounts)
+    {
+        nint beforeHandle = before.Handle;
+        bool settings = target.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase);
+        var sw = Stopwatch.StartNew();
+        bool tried = false;
+        while (true)
+        {
+            var fg = windows.Foreground();
+            // Opened inside the window already in front: a Settings page, or a new tab of the browser in front.
+            if (sameWindowCounts && fg.Handle == beforeHandle && fg.Handle != 0 && !windows.IsOwnWindow(fg.Handle) && sw.ElapsedMilliseconds >= 300
+                && (fg.Title != before.Title || (settings && IsSettingsWindow(fg.Title, fg.Process))
+                    || (label.Length >= 3 && (fg.Title.Contains(label, StringComparison.OrdinalIgnoreCase) || fg.Process.Contains(label, StringComparison.OrdinalIgnoreCase)))))
+                return (fg, $"It opened in the window already in front, \"{Trim(fg.Title, 60)}\" [{fg.Process}].");
+            if (fg.Handle != 0 && fg.Handle != beforeHandle && !windows.IsOwnWindow(fg.Handle))
+                return (fg, tried ? $"It was behind other windows, so \"{Trim(fg.Title, 60)}\" [{fg.Process}] was brought to the front." : $"It came to the front as \"{Trim(fg.Title, 60)}\" [{fg.Process}].");
+            if (sw.ElapsedMilliseconds >= maxMs) return ((0, "", "", 0), "No new window came to the front; check the screenshot.");
+            if (!tried && sw.ElapsedMilliseconds >= Math.Min(1500, maxMs / 2))
+            {
+                tried = true;
+                string hint = settings ? "Settings" : label;
+                var match = (settings ? windows.List().FirstOrDefault(w => w.Handle != beforeHandle && IsSettingsWindow(w.Title, w.Process)) : null)
+                    ?? (hint.Length >= 3 ? windows.Find(hint) : null);
+                if (match != null && match.Handle != beforeHandle && !gate.IsBlocked(match.Process)) windows.Focus(match.Handle);
+            }
+            await Task.Delay(100, StopToken()).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Windows Settings runs in a frame host window titled "Settings", or as SystemSettings.</summary>
+    private static bool IsSettingsWindow(string title, string process) =>
+        process.Equals("SystemSettings", StringComparison.OrdinalIgnoreCase)
+        || (process.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase) && title.StartsWith("Settings", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>A condition checked on the PC, for wait and watch.</summary>
+    private sealed class Condition
+    {
+        public required string Until;
+        public string Text = "";
+        public Rectangle Area;
+        public byte[] Start = [];
+        public nint Window;
+        public int Misses;
+    }
+
+    private Condition? ReadCondition(JsonObject args, out string? problem)
+    {
+        problem = null;
+        string until = (JsonUtil.Str(args["until"]) ?? "").Trim().ToLowerInvariant();
+        string text = (JsonUtil.Str(args["text"]) ?? "").Trim();
+        if (until is not ("settled" or "change" or "text" or "text_gone" or "window" or "window_gone")) { problem = "\"until\" must be settled, change, text, text_gone, window or window_gone."; return null; }
+        if (until is "text" or "text_gone" or "window" or "window_gone" && text.Length == 0) { problem = $"\"{until}\" needs \"text\"."; return null; }
+        var frame = _lastFrame ?? FrameFor(null);
+        var area = frame.Bounds;
+        if (args["area"] is JsonArray a && a.Count == 4)
+        {
+            try
+            {
+                var p1 = frame.ToPhysical((double)a[0]!, (double)a[1]!);
+                var p2 = frame.ToPhysical((double)a[2]!, (double)a[3]!);
+                var r = Rectangle.FromLTRB(Math.Min(p1.X, p2.X), Math.Min(p1.Y, p2.Y), Math.Max(p1.X, p2.X), Math.Max(p1.Y, p2.Y));
+                if (r.Width >= 8 && r.Height >= 8) area = Rectangle.Intersect(r, frame.Bounds);
+            }
+            catch (Exception ex) when (ex is FormatException or InvalidOperationException) { problem = "\"area\" must be four numbers."; return null; }
+        }
+        var fg = windows.Foreground();
+        return new Condition
+        {
+            Until = until, Text = text, Area = area,
+            Start = until == "change" ? ScreenCapture.Thumb(area) : [],
+            Window = fg.Handle != 0 && !windows.IsOwnWindow(fg.Handle) ? fg.Handle : 0,
+        };
+    }
+
+    /// <summary>True when the condition holds now.</summary>
+    private bool Holds(Condition c)
+    {
+        switch (c.Until)
+        {
+            case "change":
+                return ScreenCapture.Difference(c.Start, ScreenCapture.Thumb(c.Area)) > 0.01;
+            case "window":
+                return windows.List().Any(w => Named(w, c.Text));
+            case "window_gone":
+                return !windows.List().Any(w => Named(w, c.Text));
+            case "text":
+                if (windows.List().Any(w => w.Title.Contains(c.Text, StringComparison.OrdinalIgnoreCase))) return true;
+                return c.Window != 0 && uia.HasText(c.Window, c.Text, 2000) == true;
+            case "text_gone":
+            {
+                bool inTitle = windows.List().Any(w => w.Title.Contains(c.Text, StringComparison.OrdinalIgnoreCase));
+                bool? inWindow = c.Window != 0 && Native.IsWindow(c.Window) ? uia.HasText(c.Window, c.Text, 2000) : false;
+                // Two misses in a row, so a page that is redrawing does not count as gone.
+                c.Misses = !inTitle && inWindow == false ? c.Misses + 1 : 0;
+                return c.Misses >= 2;
+            }
+            default:
+                return false;
+        }
+
+        static bool Named(WindowInfo w, string text) =>
+            w.Title.Contains(text, StringComparison.OrdinalIgnoreCase) || w.Process.Contains(text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string Describe(Condition c) => c.Until switch
+    {
+        "settled" => "the screen settled",
+        "change" => "the screen changed",
+        "text" => $"\"{c.Text}\" showed",
+        "text_gone" => $"\"{c.Text}\" went away",
+        "window" => $"a window for \"{c.Text}\" is open",
+        "window_gone" => $"no window for \"{c.Text}\" is open",
+        _ => c.Until,
+    };
+
+    private async Task<ToolResult> WaitAsync(JsonObject args, CancellationToken httpCt)
+    {
+        if (HoldReason() is { } why) return ToolResult.Error(why);
+        var c = ReadCondition(args, out var problem);
+        if (c == null) return ToolResult.Error(problem!);
+        double seconds = Math.Clamp(JsonUtil.Num(args["seconds"]) ?? 15, 1, 60);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(StopToken(), httpCt);
+        var sw = Stopwatch.StartNew();
+        bool met = false;
+        log.Write($"wait: until {c.Until} {Trim(c.Text, 60)} for up to {seconds:0} s");
+        Activity?.Invoke("wait until " + Describe(c));
+        if (c.Until == "settled")
+        {
+            await ScreenCapture.WaitForSettleAsync(c.Area, 150, (int)(seconds * 1000), cts.Token).ConfigureAwait(false);
+            met = true;
+        }
+        else
+        {
+            while (sw.Elapsed.TotalSeconds < seconds)
+            {
+                cts.Token.ThrowIfCancellationRequested();
+                if (await Task.Run(() => Holds(c), cts.Token).ConfigureAwait(false)) { met = true; break; }
+                await Task.Delay(c.Until is "change" or "window" or "window_gone" ? 150 : 400, cts.Token).ConfigureAwait(false);
+            }
+            if (met) await ScreenCapture.WaitForSettleAsync(c.Area, 100, 1000, cts.Token).ConfigureAwait(false);
+        }
+        var obs = Observe();
+        string head = met ? $"Done waiting: {Describe(c)} after {sw.Elapsed.TotalSeconds:0.0} s." : $"Waited {seconds:0} s, and it did not happen ({c.Until} {Trim(c.Text, 60)}).";
+        log.Write("wait: " + (met ? "met" : "not met"));
+        return ToolResult.Text($"{head}\n\nScreen now:\n{obs.Text}").AddJpeg(obs.Jpeg);
+    }
+
+    // ---- watching in the background, after the turn
+
+    private CancellationTokenSource? _watchCts;
+
+    /// <summary>True while a background watch runs.</summary>
+    public bool BackgroundWatching => _watchCts != null;
+
+    /// <summary>Raised when a background watch ends: true when it happened, false when it ran out of time or the window closed.</summary>
+    public event Action<bool, string>? WatchEnded;
+
+    /// <summary>Ends the background watch, if one runs.</summary>
+    public void StopBackgroundWatch()
+    {
+        var cts = Interlocked.Exchange(ref _watchCts, null);
+        if (cts == null) return;
+        try { cts.Cancel(); } catch (ObjectDisposedException) { }
+        log.Write("watch: stopped");
+    }
+
+    private Task<ToolResult> WatchAsync(JsonObject args, CancellationToken ct)
+    {
+        if (HoldReason() is { } why) return Task.FromResult(ToolResult.Error(why));
+        var c = ReadCondition(args, out var problem);
+        if (c == null) return Task.FromResult(ToolResult.Error(problem!));
+        if (c.Until == "settled") return Task.FromResult(ToolResult.Error("watch does not take settled. Use wait for that."));
+        string message = (JsonUtil.Str(args["message"]) ?? "").Trim();
+        if (message.Length == 0) return Task.FromResult(ToolResult.Error("\"message\" is empty."));
+        double minutes = Math.Clamp(JsonUtil.Num(args["minutes"]) ?? 30, 1, 60);
+
+        StopBackgroundWatch();
+        var cts = new CancellationTokenSource(TimeSpan.FromMinutes(minutes));
+        _watchCts = cts;
+        message = Trim(message, 200);
+        log.Write($"watch: until {c.Until} {Trim(c.Text, 60)} for up to {minutes:0} min");
+        Activity?.Invoke("watch until " + Describe(c));
+        _ = Task.Run(async () =>
+        {
+            bool met = false;
+            string end = "";
+            try
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    if (c.Window != 0 && c.Until is "text" && !Native.IsWindow(c.Window)) { end = "I stopped watching, since the window I was watching closed."; break; }
+                    if (Holds(c)) { met = true; break; }
+                    await Task.Delay(c.Until is "change" or "window" or "window_gone" ? 1000 : 2000, cts.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { log.Write("watch: failed: " + ex.Message); }
+            // Still ours unless the user stopped it or a new watch replaced it; then it ends quietly.
+            bool ours = ReferenceEquals(Interlocked.CompareExchange(ref _watchCts, null, cts), cts);
+            cts.Dispose();
+            if (!ours) return;
+            if (met) { log.Write("watch: happened"); WatchEnded?.Invoke(true, message); }
+            else if (end.Length > 0) { log.Write("watch: window closed"); WatchEnded?.Invoke(false, end); }
+            else { log.Write("watch: ran out of time"); WatchEnded?.Invoke(false, $"I stopped watching after {Minutes(minutes)}, and it had not happened."); }
+        });
+        return Task.FromResult(ToolResult.Text($"Watching in the background for up to {Minutes(minutes)}: {Describe(c).Replace("showed", "shows")}. End your turn now with a few words saying what you watch for."));
+    }
+
+    private static string Minutes(double m) => Math.Round(m) == 1 ? "1 minute" : $"{m:0} minutes";
+
+    private Task<ToolResult> TaskAsync(JsonObject args, CancellationToken ct)
     {
         string action = (JsonUtil.Str(args["action"]) ?? "list").ToLowerInvariant();
         string name = (JsonUtil.Str(args["name"]) ?? "").Trim();
+        string id = (JsonUtil.Str(args["id"]) ?? "").Trim();
+        var existing = id.Length > 0 ? tasks.Get(id) : name.Length > 0 && action != "save" ? tasks.Get(name) : null;
         switch (action)
         {
             case "list":
-                var names = routines.Names();
-                return Task.FromResult(ToolResult.Text(names.Count == 0 ? "No routines are saved." : "Saved routines: " + string.Join(", ", names)));
+                var all = tasks.All();
+                return Task.FromResult(ToolResult.Text(all.Count == 0 ? "No tasks are saved." :
+                    "Saved tasks:\n" + string.Join("\n", all.Select(t => $"- {t.Name} (id {t.Id}{(t.Enabled ? "" : ", off")}{(t.Platform.Length > 0 ? ", " + Claudive.Core.Memory.UserTask.PlatformName(t.Platform) : "")}{(t.Contact.Length > 0 ? ", with " + t.Contact : "")})"))));
             case "get":
-                return Task.FromResult(routines.Get(name) is { } steps
-                    ? ToolResult.Text($"Routine \"{name}\":\n{steps}")
-                    : ToolResult.Error($"No routine is called \"{name}\"."));
+                if (existing == null) return Task.FromResult(ToolResult.Error($"No task is called \"{name}{id}\"."));
+                if (!existing.Enabled) return Task.FromResult(ToolResult.Error($"The task \"{existing.Name}\" is turned off in Settings. Tell the user."));
+                return Task.FromResult(ToolResult.Text($"id {existing.Id}\n" + existing.Describe()));
             case "save":
-                string body = JsonUtil.Str(args["steps"]) ?? "";
-                if (name.Length == 0 || body.Length == 0) return Task.FromResult(ToolResult.Error("save needs name and steps."));
-                routines.Save(name, body);
-                Activity?.Invoke($"save routine \"{name}\"");
-                return Task.FromResult(ToolResult.Text($"Saved routine \"{name}\"."));
+            {
+                var t = existing ?? (name.Length > 0 ? tasks.All().FirstOrDefault(x => x.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) : null) ?? new Claudive.Core.Memory.UserTask();
+                if (name.Length > 0) t.Name = name;
+                if (t.Name.Length == 0) return Task.FromResult(ToolResult.Error("save needs a name."));
+                if (args["triggers"] is JsonArray trig) t.Triggers = trig.Select(n => n?.ToString() ?? "").ToList();
+                if (!t.Triggers.Any(x => x.Equals(t.Name, StringComparison.OrdinalIgnoreCase))) t.Triggers.Insert(0, t.Name);
+                if (JsonUtil.Str(args["platform"]) is { } pl) t.Platform = pl.ToLowerInvariant();
+                if (JsonUtil.Str(args["contact"]) is { } c) t.Contact = c.Trim();
+                if (JsonUtil.Str(args["send_from"]) is { } f) t.SendFrom = f.Trim();
+                if (JsonUtil.Str(args["why"]) is { } w) t.Why = w.Trim();
+                if (JsonUtil.Str(args["so_far"]) is { } sf) t.SoFar = sf.Trim();
+                if (JsonUtil.Str(args["steps"]) is { } st) t.Steps = st.Trim();
+                tasks.Save(t);
+                Activity?.Invoke($"save task \"{Trim(t.Name, 40)}\"");
+                log.Write("task saved: " + Trim(t.Name, 60));
+                return Task.FromResult(ToolResult.Text($"Saved task \"{t.Name}\" (id {t.Id}). The user can change it in Settings > Brain > Tasks.\n" + t.Describe()));
+            }
+            case "note":
+            {
+                if (existing == null) return Task.FromResult(ToolResult.Error("note needs the task's id or name."));
+                string line = (JsonUtil.Str(args["line"]) ?? "").Trim();
+                if (line.Length == 0) return Task.FromResult(ToolResult.Error("note needs a line."));
+                existing.SoFar = (existing.SoFar + $"\n{DateTime.Now:MMM d}: {line}").Trim();
+                // Keep the brief short: the last 12 lines.
+                var lines = existing.SoFar.Split('\n');
+                if (lines.Length > 12) existing.SoFar = string.Join("\n", lines[^12..]);
+                existing.LastRun = DateTime.Now;
+                tasks.Save(existing);
+                return Task.FromResult(ToolResult.Text($"Noted on \"{existing.Name}\"."));
+            }
             case "delete":
-                return Task.FromResult(routines.Delete(name) ? ToolResult.Text($"Deleted \"{name}\".") : ToolResult.Error($"No routine is called \"{name}\"."));
+                if (existing == null) return Task.FromResult(ToolResult.Error($"No task is called \"{name}{id}\"."));
+                tasks.Delete(existing.Id);
+                Activity?.Invoke($"delete task \"{Trim(existing.Name, 40)}\"");
+                return Task.FromResult(ToolResult.Text($"Deleted \"{existing.Name}\"."));
             default:
-                return Task.FromResult(ToolResult.Error("action must be list, get, save or delete."));
+                return Task.FromResult(ToolResult.Error("action must be list, get, save, note or delete."));
         }
     }
 

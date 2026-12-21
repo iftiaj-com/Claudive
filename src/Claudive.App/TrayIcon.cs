@@ -88,7 +88,7 @@ public sealed class TrayIcon : IDisposable
         menu.Items.Add(new WinForms.ToolStripSeparator());
 
         var voice = new WinForms.ToolStripMenuItem("Voice");
-        foreach (var (mode, label) in new[] { ("push", $"Push to talk ({_settings.PushToTalkKey})"), ("wake", "Wake word"), ("continuous", "Continuous"), ("off", "Off") })
+        foreach (var (mode, label) in new[] { ("push", $"Push to talk ({Keys.Short(_settings.PushToTalkKey)})"), ("wake", "Wake word"), ("continuous", "Continuous"), ("off", "Off") })
         {
             var item = new WinForms.ToolStripMenuItem(label) { Checked = _settings.VoiceMode == mode, ForeColor = DarkMenuRenderer.Ink };
             item.Click += (_, _) => VoiceModeChosen?.Invoke(mode);

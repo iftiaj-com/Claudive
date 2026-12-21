@@ -26,13 +26,15 @@ public sealed class ConfirmWindow : Window
     private readonly AppSettings _settings;
     private readonly TextBlock _question = new() { Foreground = Ink, FontSize = 17, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
     private readonly TextBlock _heard = new() { Foreground = Accent, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
-    private readonly TextBlock _countdown = new() { Foreground = Muted, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };
+    private readonly TextBlock _countdownText = new() { Foreground = Muted, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };
     private readonly Border _timeBar = new() { Height = 4, CornerRadius = new CornerRadius(2), Background = Accent, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly Border _timeTrack = new() { Height = 4, CornerRadius = new CornerRadius(2), Background = new SolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)), Margin = new Thickness(0, 8, 0, 0) };
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private TaskCompletionSource<bool>? _pending;
     private DateTime _deadline;
     private int _seconds;
+    private bool _countdown;
+    private readonly TextBlock _headerText = new() { Foreground = Muted, FontSize = 12.5, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
     private nint _hwnd;
 
     public ConfirmWindow(AppSettings settings)
@@ -61,7 +63,8 @@ public sealed class ConfirmWindow : Window
 
         var header = new StackPanel { Orientation = Orientation.Horizontal };
         header.Children.Add(new TextBlock { Text = "\uE7BA", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), Foreground = Accent, FontSize = 15, VerticalAlignment = VerticalAlignment.Center });
-        header.Children.Add(new TextBlock { Text = "Claude asks before going on", Foreground = Muted, FontSize = 12.5, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+        _headerText.Text = "Claude asks before going on";
+        header.Children.Add(_headerText);
 
         _timeTrack.Child = _timeBar;
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
@@ -72,7 +75,7 @@ public sealed class ConfirmWindow : Window
         body.Children.Add(header);
         body.Children.Add(_question);
         body.Children.Add(_heard);
-        body.Children.Add(_countdown);
+        body.Children.Add(_countdownText);
         body.Children.Add(_timeTrack);
         body.Children.Add(buttons);
 
@@ -98,6 +101,9 @@ public sealed class ConfirmWindow : Window
 
     public bool Pending => _pending != null;
 
+    /// <summary>True while a send countdown runs.</summary>
+    public bool CountingDown => _pending != null && _countdown;
+
     /// <summary>The question was answered (allow) or ran out of time (timedOut, which counts as no).</summary>
     public event Action<bool, bool>? Answered;
 
@@ -122,9 +128,21 @@ public sealed class ConfirmWindow : Window
     }
 
     /// <summary>Shows the question and waits for Allow or Deny. No answer in time counts as no. Cancelling takes it down.</summary>
-    public Task<bool> Ask(string question, int seconds, CancellationToken ct)
+    public Task<bool> Ask(string question, int seconds, CancellationToken ct) => Open(question, seconds, countdown: false, ct);
+
+    /// <summary>
+    /// Shows what is about to be sent, and counts down. True when the time runs out with no stop, or on
+    /// Send now. Cancel, Esc, a spoken "stop" or "no", and cancelling all stop it.
+    /// </summary>
+    public Task<bool> Countdown(string question, int seconds, CancellationToken ct) => Open(question, seconds, countdown: true, ct);
+
+    private Task<bool> Open(string question, int seconds, bool countdown, CancellationToken ct)
     {
         _pending?.TrySetResult(false);
+        _countdown = countdown;
+        _headerText.Text = countdown ? "Claude is about to send" : "Claude asks before going on";
+        DenyButton.Content = countdown ? "Cancel" : "Deny";
+        AllowButton.Content = countdown ? "Send now" : "Allow";
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending = tcs;
         _seconds = Math.Max(1, seconds);
@@ -180,10 +198,13 @@ public sealed class ConfirmWindow : Window
     private void Tick()
     {
         double left = Math.Max(0, (_deadline - DateTime.UtcNow).TotalSeconds);
-        _countdown.Text = $"No answer in {Math.Ceiling(left):0} s counts as no. You can also just say yes or no, in your own words.";
+        _countdownText.Text = _countdown
+            ? $"Sending in {Math.Ceiling(left):0} s. Press Esc, click Cancel or say \u201Cstop\u201D to stop it."
+            : $"No answer in {Math.Ceiling(left):0} s counts as no. You can also just say yes or no, in your own words.";
         double track = _timeTrack.ActualWidth > 0 ? _timeTrack.ActualWidth : Width - 76;
         _timeBar.Width = track * left / _seconds;
-        if (left <= 0 && _pending != null) Answer(false, timedOut: true);
+        // A countdown that runs out goes ahead; a question that runs out counts as no.
+        if (left <= 0 && _pending != null) Answer(_countdown, timedOut: !_countdown);
     }
 
     /// <summary>Upper middle of the screen that holds the window in front, so it is seen where the user is looking.</summary>

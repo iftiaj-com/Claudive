@@ -23,7 +23,7 @@ public static class QuickCommands
         ["", "it", "this", "that", "window", "app", "application", "program", "one", "this one", "that one", "the one in front", "current", "top"];
 
     private static readonly HashSet<string> Determiners = ["the", "this", "that", "my", "current", "active", "top", "front", "open", "topmost", "foremost", "last"];
-    private static readonly HashSet<string> Nouns = ["window", "windows", "app", "application", "program"];
+    private static readonly HashSet<string> Nouns = ["window", "windows", "app", "application", "program", "browser"];
 
     private static readonly (string Verb, QuickKind Kind)[] WindowVerbs =
     [
@@ -98,7 +98,7 @@ public static class QuickCommands
         var words = rest.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
         while (words.Count > 0 && Determiners.Contains(words[0])) words.RemoveAt(0);
         while (words.Count > 0 && Nouns.Contains(words[^1]) && words.Count > 1) words.RemoveAt(words.Count - 1);
-        if (words.Count == 1 && Nouns.Contains(words[0])) return "window";
+        if (words.Count == 1 && Nouns.Contains(words[0])) return words[0] == "browser" ? "browser" : "window";
         return string.Join(' ', words);
     }
 
@@ -109,6 +109,7 @@ public static class QuickCommands
         foreach (char c in (text ?? "").ToLowerInvariant()) sb.Append(char.IsLetterOrDigit(c) || c == '\'' ? c : ' ');
         string t = string.Join(' ', sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries));
         bool changed = true;
+        t = Claudive.Core.Voice.VoiceRouter.CoreOf(t); // "perfect", "thanks", "okay so" around the command
         while (changed)
         {
             changed = false;

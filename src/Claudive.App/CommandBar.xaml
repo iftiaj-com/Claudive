@@ -123,6 +123,15 @@
                             <TextBlock x:Name="MicText" Text="Hold F9" Margin="6,0,0,0" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
+                    <Button x:Name="CameraButton" Style="{StaticResource Flat}" Click="CameraButton_Click" ToolTip="Camera: let Claude see what you hold up" Margin="2,0,0,0">
+                        <StackPanel Orientation="Horizontal">
+                            <Grid VerticalAlignment="Center">
+                                <TextBlock x:Name="CameraGlyph" Text="&#xE714;" FontFamily="{StaticResource Icons}" FontSize="15" VerticalAlignment="Center"/>
+                                <Line x:Name="CameraSlash" X1="1" Y1="15" X2="16" Y2="1" Stroke="{StaticResource Muted}" StrokeThickness="1.6" IsHitTestVisible="False"/>
+                            </Grid>
+                            <TextBlock x:Name="CameraText" Text="Off" Margin="6,0,0,0" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
                     <Button x:Name="CollapseButton" Style="{StaticResource Icon}" Content="&#xE73F;" Click="CollapseButton_Click" ToolTip="Shrink to the small floating orb"/>
                     <Button x:Name="PinButton" Style="{StaticResource Icon}" Content="&#xE840;" Click="PinButton_Click" ToolTip="Always on top"/>
                     <Button x:Name="LogButton" Style="{StaticResource Icon}" Content="&#xE70D;" Click="LogButton_Click" ToolTip="Show or hide the activity list"/>
@@ -162,9 +171,9 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="SetupText" Foreground="{StaticResource Ink}" TextWrapping="Wrap" VerticalAlignment="Center"/>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                        <Button x:Name="LoginButton" Style="{StaticResource Quiet}" Content="Open sign-in" Click="Login_Click"
-                                ToolTip="Opens a terminal that runs: claude auth login"/>
-                        <Button Style="{StaticResource Solid}" Content="Check again" Click="CheckAgain_Click" Margin="6,0,0,0"/>
+                        <Button Style="{StaticResource Quiet}" Content="Check again" Click="CheckAgain_Click" Margin="0,0,6,0"/>
+                        <Button x:Name="LoginButton" Style="{StaticResource Solid}" Content="Sign in" Click="Login_Click"
+                                ToolTip="Opens Claude's sign-in in your browser. Claudive never sees your password."/>
                     </StackPanel>
                 </Grid>
             </Border>

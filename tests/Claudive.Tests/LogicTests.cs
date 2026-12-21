@@ -351,7 +351,8 @@ public class SettingsTests
         Assert.Equal("low", s.Effort);
         Assert.Equal("claude-sonnet-5-5", s.Model);   // an older file without a model gets the default
         Assert.False(s.ShowScreenEdge);
-        Assert.Equal(2560, s.ScreenshotMaxEdge);
+        Assert.Equal("deliberate", s.ActionSpeed);  // the old Large screenshot size becomes the Deliberate speed
+        Assert.Equal(1600, s.ScreenshotMaxEdge);
 
         File.WriteAllText(file, "{ this is not json");
         Assert.Equal("claude-sonnet-5-5", AppSettings.Load(file).Model);

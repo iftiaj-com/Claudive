@@ -2,7 +2,7 @@
 
 > The app was called "ClaudeDive" before. On its first start under the new
 > name, the old data folder `%LOCALAPPDATA%\ClaudeDive` is moved to
-> `%LOCALAPPDATA%\Claudive`, so settings, usage, routines and logs carry over.
+> `%LOCALAPPDATA%\Claudive`, so settings, usage, tasks, memory and logs carry over.
 
 A Windows app that lets Claude work your PC from spoken or typed words. It runs on
 your Claude subscription: the app starts the `claude` program that is already
@@ -18,7 +18,7 @@ Claude login. It never reads or copies the stored sign-in.
 - **Three ways to work**: *Do* (Claude carries out the task), *Teach* (Claude
   circles and points, you click), *Ask* (Claude answers about the screen and
   touches nothing).
-- **Three ways to listen**: push to talk (hold `F9`), wake word ("Hey Claude"),
+- **Three ways to listen**: push to talk (hold `Shift`), wake word ("Hey Claude"),
   and continuous (open microphone, each finished sentence is sent).
 - **An overlay** that shows where Claude clicks, draws circles, arrows and
   labels, and shows captions.
@@ -28,15 +28,15 @@ Claude login. It never reads or copies the stored sign-in.
 
 ## Requirements
 
-- Windows 10 or 11, x64
+- Windows 10 version 2004 (build 19041) or later, or Windows 11, x64
 - .NET 10 Desktop Runtime (to run) or the .NET 10 SDK (to build)
-- Claude Code CLI, signed in with your Claude plan:
+- Claude Code CLI (the `claude` program) installed.
 
-```powershell
-claude auth login
-```
-
-Claudive shows a notice with a **Check again** button until the sign-in is done.
+Claudive keeps its own Claude sign-in, in `%LOCALAPPDATA%\Claudive\claude`,
+apart from Claude Code's. On first start the bar shows **Sign in**: it opens
+Claude's own sign-in in your browser, and Claudive connects by itself once it
+is done. Claudive never sees your password. Signing out or switching accounts
+in Claudive does not sign Claude Code out.
 
 ## Build and run
 
@@ -97,7 +97,8 @@ A change applies from the next request, which starts a fresh session.
 Shortcuts (both can be changed in Settings):
 
 - `Ctrl+Alt+Space` brings up the bar. While Claude works, it stops the task.
-- `F9`, held down, is push to talk.
+- `Left Shift` or `Right Shift`, held down, is push to talk (when the mic is set
+  to Push to talk). Both can be changed in Settings > Voice.
 
 Claude's work is shown by a halo around the cursor. An orange line around the
 whole screen can be turned on in Settings, under Look.
@@ -198,6 +199,20 @@ In push-to-talk mode the microphone is opened only while the key is held.
 
 ## Safety
 
+- **Before sending** (Settings > Safety): **Ask me** (the default, the confirm
+  window) or **Count down**. Count down shows the message and sends it after
+  2, 3 (default), 4 or 5 seconds unless you press Esc, click Cancel or say
+  "stop". With Count down on, **Always ask before deleting** (on by default)
+  keeps the confirm window for deleting and removing. Buying, paying and
+  installing always ask. Claude names the kind of each question (send, delete,
+  buy, install, other); anything else asks.
+- **After a pause** (Settings > Safety): wait for "continue" (the default), or
+  resume once the mouse and keyboard rest for 3 seconds.
+
+- Closing is not asked about: "close the window", "close the browser" or
+  "close Chrome" is done at once, even with several tabs open. If the app
+  itself asks to save changes, Claude tells you and lets you choose.
+
 - Claude is asked to confirm, and Claudive also checks on its own, before a
   click on a button such as Send, Post, Submit, Delete, Buy or Install. The
   question appears in a window of its own, in the upper middle of the screen
@@ -248,12 +263,34 @@ says what it did: "Okay, I stopped." or "Okay, picking up where I left off."
   text is not written to it.
 - The bar and overlay can be hidden from screen capture (on by default).
 
+## Claudive in screen recordings
+
+Settings > Appearance > **Show Claudive in screen recordings and screenshots** (off by default).
+Off: the bar, orb, captions, drawings, pointer glow, screen edge, messages, confirm window and
+camera window stay out of recordings, screenshots and screen sharing. On: they show, which suits
+demos and tutorials. The change takes effect when Settings is saved.
+
+Claude's own screenshots leave Claudive out either way. With the switch on, Claudive's windows are
+left out of capture for the moment each of Claude's screenshots is taken (one per look or step),
+then put back. A recording can show a very short gap in Claudive's windows at those moments.
+
 ## Usage
 
-The bar shows the tokens used today. A daily budget can be set in Settings;
-Claudive stops sending requests when it is reached. The plan-wide percentage
-(5-hour and weekly limits) is not reported by the CLI in this mode, so it is
-not shown.
+The bar shows Claudive's tokens today and the plan's 5-hour use. Settings > Appearance >
+Usage on the bar has a switch for each (both on by default); with both off, the bar shows
+neither. Settings > Brain > Usage holds the rest:
+
+- **Plan use:** the 5-hour and weekly percentages and when they reset. The `claude` program
+  sends them with each request as a `rate_limit_event` line (seen with claude 2.1.353). This
+  is not a documented format, so if a later version stops sending it, the row says "Not known
+  yet" and the levels below do nothing. The numbers cover all your Claude use, not only
+  Claudive's.
+- **Tell me at** (Off, 50%, 80%, 90%; default 80%): a caption when a window reaches the level,
+  once for each window.
+- **Pause and ask at** (Off, 80%, 90%, 95%; default Off): before a new request, Claudive asks
+  whether to go on. A yes holds until that window resets. A no or no answer sends nothing.
+- **Daily token budget** (moved here from Safety): Claudive stops sending requests when its own
+  use today reaches it.
 
 To keep turns fast and usage low, a new task starts a fresh session once the
 last one has been idle for a few minutes, so old screenshots are not carried
@@ -262,7 +299,7 @@ along.
 ## Settings and data
 
 Everything lives in `%LOCALAPPDATA%\Claudive\`: `settings.json`,
-`usage.json`, `routines.json`, `logs\`, `models\`. The folder can be moved with
+`usage.json`, `tasks.dat`, `memory.dat`, `personal.dat` (encrypted), `logs\`, `models\`. The folder can be moved with
 the `CLAUDIVE_DATA_DIR` environment variable.
 
 ## How it is built
@@ -272,7 +309,7 @@ the `CLAUDIVE_DATA_DIR` environment variable.
  typed text -----------------------------------+--> claude -p (stream-json)
                                                        |  tool calls (MCP, 127.0.0.1 only)
                                                        v
-                  look | act | open | windows | clipboard | annotate | say | confirm | routine
+                  look | act | open | windows | clipboard | annotate | say | confirm | task
                                                        |
                               safety gate (stop, user first, confirm, block list)
 ```
@@ -365,17 +402,33 @@ $env:CLAUDIVE_REAL_CLI = "1"; dotnet test tests/Claudive.Tests --filter RealCli
 - A bare "minimize", "bigger" or "smaller" now acts on the window or page in
   front. To shrink Claudive itself, say "minimize Claudive" or "orb mode".
 
-## Toasts
+## Captions (were "Toasts")
 
-- Claude's short replies show as a small toast near the bottom of the screen
-  the mouse is on. It has a close (×) button, and stays while the mouse rests
-  on it.
+- Claude's short replies show as a small caption. It has a close (×) button,
+  and stays while the mouse rests on it.
 - Say or type "close the message" (also "dismiss", "close the toast", "hide
   the message") to close it early.
-- Settings > Toasts: turn toasts on or off, and set how long they stay for
-  each mode. Do: 1 second. Teach: 5 seconds. Ask: 3 seconds. Each can be set
-  from 0.5 to 5 seconds; Teach and Ask can also stay "until the next toast".
-  Replies are always kept in the bar.
+- Settings > Captions:
+  - **Where they show:** near the bottom of the screen (the default), or next
+    to Claude's work: just below the spot it last clicked or drew on in the
+    last 20 seconds, else by the pointer.
+  - **Text size:** Normal, Large or Larger. **Text color:** White, Yellow,
+    Orange, Green or Blue. Say or type "make the captions bigger", "smaller
+    captions" or "make the captions yellow". A bare "make the text bigger" is
+    left to Claude, since it most likely means the page in front.
+  - How long they stay in each mode. Do: 1 second. Teach: 5 seconds. Ask: 3
+    seconds. Each can be set from 0.5 to 5 seconds; Teach and Ask can also
+    stay "until the next caption". Replies are always kept in the bar.
+
+## Drawings
+
+- Claude can circle, box, highlight, underline, point with an arrow, label,
+  and put numbered badges (1, 2, 3) on steps.
+- Each drawing has a small × at its top right that removes it. Say or type
+  "clear the drawings" to remove them all.
+- Settings > Appearance: the drawing color used when Claude picks none, how
+  long drawings stay (5, 10, 20 or 30 seconds, or until cleared), and the
+  glow ring that follows Claude's pointer while it works.
 
 ## Teach mode follows along
 
@@ -412,7 +465,203 @@ Every feature and every avatar is open to every user. Nothing is locked
 behind a plan, a key or a setting. Each person uses Claudive with their own
 Claude sign-in on their own PC.
 
-## Screenshot size
+## Brain (Settings)
 
-- Settings > Claude > Screenshot size: Small (faster, 960 px), Default
-  (balanced, 1280 px) or Large (slower, 1600 px), measured on the longest edge.
+The page that was called "Claude" is now **Brain**.
+
+- **Claude account:** a green dot with the plan and email when connected, and
+  **Switch account** and **Sign out** buttons. Sign out asks once, inside the
+  row. When not connected: **Sign in**, then "Waiting for you to sign in" until
+  the browser sign-in is done. These act at once, not on Save.
+- **Model:** Sonnet 5.5 (recommended), Opus 5.5, Haiku 5.5, or Other for any
+  name the `claude` program accepts.
+- **Action speed:** Deliberate, Balanced (the default) or Fast. It sets the
+  pointer speed, the typing pace, the screenshot size (1600, 1280 or 960 px on
+  the longest edge) and how long Claudive waits for the screen to settle. It
+  replaces the old Screenshot size and Cursor glide time settings; a saved
+  screenshot size becomes the nearest speed.
+- Sending a screenshot with each request and opening apps at once are always
+  on, so they no longer have switches.
+
+## Faster voice
+
+- **Start while I speak:** at each short pause (about 0.3 s), Claudive reads
+  the words so far. A plain "open" for a well-known app (Notepad, Calculator,
+  Settings, Chrome and the rest of the built-in list) starts at once, about
+  0.4 s before the final words are ready (voice test, Moonshine model). When
+  the final words ask for the same app, it is not opened twice. When they ask
+  for more, Claude is told the app is already open. Guessed app names, Ask and
+  Teach mode, dictation and push-to-talk wait for the final words.
+- **Cut in:** while Claudive reads a reply aloud, the wake phrase, "stop",
+  "be quiet" or a yes or no to a waiting question stops the voice and is acted
+  on. Holding the talk key also stops it. Other talk, and Claudive's own voice
+  heard back through the speakers, is ignored. The voice test feeds the voice
+  and the user apart; in a real room they mix, which was not tested.
+- **Settings > Voice:** a live level bar under the microphone ("It hears
+  you"), the reply voice from the voices installed in Windows with a Test
+  button, and a reading speed (Slower, Normal, Faster).
+
+## Watching the screen
+
+- After each act call, Claude gets a "Changes:" line: windows that opened or
+  closed, the window in front, and where the screen changed.
+- **wait** tool: Claude asks Claudive to wait on the PC until the screen
+  settles, an area changes, some text shows or goes away, or a window opens or
+  closes. Claude is called back only when it happens, or after up to 60
+  seconds. Text is read from the window's controls and window titles, not from
+  pixels, so text drawn inside pictures is not seen.
+- **watch** tool: "tell me when the download finishes". Claudive watches in the
+  background after the turn ends, for up to 60 minutes, and shows and reads the
+  message when it happens. "Stop", Esc twice or the Stop button ends it.
+- When an app opens behind other windows (Windows Settings often does), the
+  open step brings it to the front, and a page that opens inside the window
+  already in front counts as opened at once.
+- Timed with real Claude (Sonnet 5.5, one run each, so treat these as rough):
+  "Open Settings, go to Display, tell me my resolution" went from 12.0 s and 5
+  Claude calls to 5.1 s and 2 calls; "go to About, tell me the device name"
+  from 8.7 s and 3 calls to 4.6 s and 2 calls.
+
+## Installer
+
+`installer\build.ps1` makes `installer\output\Claudive-Setup-<version>.exe`, a
+single file to give to people who don't code. It needs Inno Setup 6 on the
+build PC.
+
+- The app is built self-contained, so the target PC needs no .NET.
+- The Moonshine speech model is included. No source code is shipped.
+- It installs for the current user only, with no administrator prompt.
+- If Claude Code is missing, setup offers to install it from claude.ai.
+- Uninstall from Windows Settings > Apps. It offers to keep or remove the
+  settings in `%LOCALAPPDATA%\Claudive`.
+- The installer is not code-signed, so Windows SmartScreen asks first:
+  More info > Run anyway.
+
+## Wake window
+
+In wake-word mode, "Hey Claude" (or any wake phrase) wakes Claudive. It then
+keeps listening without the wake phrase for a while: 2 minutes by default,
+1 to 30 minutes in Settings > Voice > Stay awake for. Each request, and each
+reply from Claude, starts the time again. Say "go to sleep" or "that's all"
+to stop sooner. "Stop listening" still turns the voice off.
+
+## Shortcuts
+
+Settings > Voice shows each shortcut as keys. Click the box and press the
+keys, or use the keyboard button to pick them on an on-screen keyboard.
+
+- Keys held together make one shortcut, such as `Ctrl + Alt + Space`.
+- "+ Or" adds another key or keys that do the same, such as
+  `Left Shift or Right Shift`. The × next to a choice removes it.
+- Click "and" or "or" between keys to swap it: "Left Shift and Right Shift"
+  (held together) becomes "Left Shift or Right Shift" (either one).
+- The reset button puts the default shortcut back.
+- Left and right Shift, Ctrl, Alt and Win are told apart.
+- A typing key alone (a letter, Space, Enter) is refused, since it would stop
+  working in other apps.
+- Push to talk on a Shift key starts after a short hold (a quarter second)
+  with no other key pressed, so typing capitals never opens the mic.
+- Changes apply as soon as Settings is saved.
+
+## Messages in your voice
+
+Messages, chats, emails and posts are written as you, to the person reading
+them. "Text Alma she won 20 ringgit" is sent as "You won 20 ringgit!", and
+"tell Sam I'll be late" as "I'll be late." Say "exactly" or "word for word"
+to send your words unchanged. The confirm question before sending shows the
+final text, so it can still be denied.
+
+## About you, Custom Instructions, Tasks and memory
+
+**About you** (Settings > Personalization): name, email sign-off and "How I write". Claude
+uses them when it writes messages and emails for you.
+
+**Custom Instructions** (Settings > Brain): things Claude should always do, one per line.
+The safety rules still come first.
+
+**Tasks** (Settings > Brain; were "Routines"). A task is a saved follow-up with one contact:
+
+- Name, voice triggers, platform (WhatsApp, Telegram, Gmail, Outlook, other), contact,
+  "Send from" account for email, why, and a short dated brief of what happened so far.
+- Say "create a task …" while Claude helps you, and it fills these in from the conversation
+  and the screen. Edit, turn off, run or delete a task in Settings.
+- Say a trigger to run it. Claude opens the platform, stops and asks you to sign in if it is
+  signed out, finds the contact, reads the recent messages on screen, writes the follow-up in
+  your voice and asks before sending. For email it opens Chrome as the profile signed in with
+  the "Send from" address and checks the sender before it asks. After sending it adds a line
+  to the brief.
+- Triggers match loosely, so a misheard word ("tabi" for "Tabby") still counts. When two
+  tasks are about as close, or the request says more than the trigger, it goes to Claude.
+- Tasks that are off do not trigger and are not sent to Claude.
+- Old routines move into tasks the first time this version starts, and the plain
+  `routines.json` is then removed.
+
+**Memory.** Each new conversation (after the follow-up window ends) starts with what was
+asked, done and said in the last 14 days, up to about 4,000 characters. Clear it in
+Settings > Brain.
+
+**Encryption and its limits.** Tasks, memory and About you are stored encrypted with Windows
+DPAPI, tied to your Windows account plus a key of Claudive's. Other Windows users, other PCs
+and tools that read files as plain text cannot read them. A program that runs as your own
+Windows user and calls the same Windows API with the same key could read them. DPAPI does not
+stop that. Memory keeps requests, replies and the steps taken, not Claude's private reasoning,
+which the claude program does not hand out. Claude reads only what is on screen; older
+messages need scrolling, which takes more steps.
+
+## Blocked apps and the activity log
+
+**Blocked apps** (Settings > Safety) are chips with an × to remove each one. Type a name and press
+**Add app**, or pick one of the apps open now. A name matches any program whose name contains it.
+
+**Activity log.** Each step Claude takes is one line of text in `logs\actions-yyyymmdd.log`, one
+file a day. No pictures or sound are kept.
+
+- **Keep the log for** 30 days, 90 days (default), 1 year or Forever. Older day files are deleted
+  when Claudive starts and after Settings is saved.
+- **Recent actions** is closed at first. Click it to see today's steps, newest first.
+- **Download as CSV** saves Today, the last 7 days, the last 30 days, or everything kept, with
+  Date, Time and Action columns. Text that starts like a spreadsheet formula gets a leading `'` so
+  Excel shows it as text. The log and the CSV are plain text, not encrypted.
+- **Open log folder** opens the folder in File Explorer.
+
+## Camera
+
+Claudive has its own floating camera window, so the Windows Camera app is not needed.
+
+| Say (or type) | What happens |
+|---|---|
+| "What am I holding?", "Look at this, I'm holding…", "Can you see me?" | The camera opens if it is off. After about a second for light and focus, one still picture goes to Claude with the request. |
+| "Open the camera" / "Turn on the webcam" | The window opens. The camera turns off after 1 minute unused (Settings: 30 s, 1 min, 5 min). |
+| "Keep the camera on" | The camera stays on until it is turned off. |
+| "Hide the camera" / "Show the camera" | The window hides or comes back; the camera stays on. |
+| "Turn off the camera" / "Close the camera" | The camera stops. |
+
+- The camera button next to the mic offers the same choices. It shows Off, On or Kept on.
+- While the camera is on, short questions like "what is this?" go to the camera. With it off,
+  they are about the screen.
+- Everyday wording works: "Perfect, close the camera", "can you turn the webcam off please" and
+  "okay, hide the camera window" are done at once, with no Claude step. Longer requests go to
+  Claude, which runs the camera through its `camera` tool (look, off, hide, show, on, keep on).
+- Claude gets still pictures, never video: the `claude` program takes pictures, not a stream.
+  Claude can turn the camera on only when your own request asks for the camera, for you to be
+  seen, or for what you hold.
+- The window never shows in Claude's screen pictures. In your own recordings and screenshots it
+  follows Settings > Appearance (see below). It shows a mirror view by default; Claude gets the
+  real view.
+- Pictures stay in memory only. The log notes "camera: picture sent" and the size, nothing more.
+- Stop, Esc twice and closing Claudive turn the camera off.
+- Settings > Camera (after Voice):
+  - **Camera**: every camera Windows finds is listed; two of the same model get a number.
+    "Look again" finds one plugged in later. "Test" shows it live in Settings (the camera
+    window turns off for the test, since two views cannot share a camera). A new choice is
+    used at once if the camera is on.
+  - **Turn off after** (30 s, 1 min, 5 min) and an optional **Camera hotkey** (off by default,
+    Ctrl + Alt + C) that turns the camera on, or off when it is on.
+  - **Open the camera when I ask** (on): a question about what you hold opens the camera. Off:
+    pictures go only while the camera is already on.
+  - **Picture size** (Small 512, Medium 768, Large 1024 px wide). Anthropic's vision guide gives
+    about width × height ÷ 750 tokens a picture, so Medium is about 440 to 590 tokens.
+  - **Show the window**, **Mirror view**, and **Window position: Put it back**.
+- It uses Windows' own camera support (`Windows.Media.Capture`), so the app now targets Windows 10
+  version 2004 (build 19041) or later. That adds `Microsoft.Windows.SDK.NET.dll` (about 25 MB).
+- If Windows blocks it, turn on Settings > Privacy & security > Camera > Let desktop apps access
+  your camera.

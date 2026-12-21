@@ -97,8 +97,29 @@ public sealed class MicCapture : IDisposable
 public sealed class Speaker : IDisposable
 {
     private SpeechSynthesizer? _synth;
-    /// <summary>True while speaking, so the microphone can ignore Claudive's own voice.</summary>
+    private string _lastText = "";
+    private long _lastEndTicks;
+    /// <summary>True while speaking, so the microphone can tell Claudive's own voice from the user's.</summary>
     public volatile bool IsSpeaking;
+
+    /// <summary>The Windows voice to use, by name, or null for the default.</summary>
+    public string? VoiceName { get; set; }
+    /// <summary>-10 (slowest) to 10 (fastest).</summary>
+    public int Rate { get; set; } = 1;
+
+    /// <summary>The voices installed for Windows speech (SAPI).</summary>
+    public static List<string> InstalledVoices()
+    {
+        try
+        {
+            using var s = new SpeechSynthesizer();
+            return s.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).ToList();
+        }
+        catch { return []; }
+    }
+
+    /// <summary>What is being said now, or was said in the last moment. Null when quiet.</summary>
+    public string? SpokenText => IsSpeaking || Environment.TickCount64 - Volatile.Read(ref _lastEndTicks) < 1500 ? _lastText : null;
 
     public void Speak(string text)
     {
@@ -108,11 +129,16 @@ public sealed class Speaker : IDisposable
             {
                 _synth = new SpeechSynthesizer();
                 _synth.SetOutputToDefaultAudioDevice();
-                _synth.Rate = 1;
                 _synth.SpeakStarted += (_, _) => IsSpeaking = true;
-                _synth.SpeakCompleted += (_, _) => IsSpeaking = false;
+                _synth.SpeakCompleted += (_, _) => { IsSpeaking = false; Volatile.Write(ref _lastEndTicks, Environment.TickCount64); };
             }
             _synth.SpeakAsyncCancelAll();
+            _synth.Rate = Math.Clamp(Rate, -10, 10);
+            if (!string.IsNullOrWhiteSpace(VoiceName))
+            {
+                try { _synth.SelectVoice(VoiceName); } catch (ArgumentException) { } // not installed any more: keep the current one
+            }
+            _lastText = text;
             _synth.SpeakAsync(text);
         }
         catch
@@ -126,6 +152,7 @@ public sealed class Speaker : IDisposable
     {
         try { _synth?.SpeakAsyncCancelAll(); } catch { }
         IsSpeaking = false;
+        Volatile.Write(ref _lastEndTicks, Environment.TickCount64);
     }
 
     public void Dispose() => _synth?.Dispose();
@@ -162,17 +189,31 @@ public sealed class VoiceController : IDisposable
     public event Action<string>? DictateKey;
     /// <summary>The wake word was said on its own. The app can show that it is listening.</summary>
     public event Action? Woke;
+    /// <summary>The user said "go to sleep" (or the like): the wake phrase is needed again.</summary>
+    public event Action? Slept;
     /// <summary>Loudness from 0 to 1, a few times a second, for the level meter.</summary>
     public event Action<float>? Level;
     /// <summary>True from the start of a sentence until it has been turned into text.</summary>
     public event Action<bool>? Capturing;
     public event Action<string>? Status;
+    /// <summary>The user cut in while Claudive was talking: the voice should stop.</summary>
+    public event Action? CutIn;
+    /// <summary>
+    /// The speaker paused mid-phrase (about 300 ms) and the live text so far is given. The final
+    /// text follows once the pause is long enough. Lets a plain "open X" start before then.
+    /// </summary>
+    public event Action<string>? Settling;
+    private const int SettleSilenceMs = 300;
+    private bool _settleArmed;
+    private volatile int _settleWanted = -1;
 
     public Func<bool> IsBusy { get; set; } = () => false;
     public Func<bool> IsConfirmPending { get; set; } = () => false;
     public Func<bool> IsPaused { get; set; } = () => false;
-    /// <summary>When true, sound is ignored (Claudive is talking).</summary>
+    /// <summary>True while Claudive is talking. What is heard meanwhile must cut in to count.</summary>
     public Func<bool> IsMuted { get; set; } = () => false;
+    /// <summary>What Claudive is saying now or just said, to tell its own voice from the user's. Null when quiet.</summary>
+    public Func<string?> SpokenText { get; set; } = () => null;
 
     public string Mode { get; private set; } = "off";
     public string EngineName => _stt?.Name ?? "none";
@@ -181,7 +222,10 @@ public sealed class VoiceController : IDisposable
     private readonly AppSettings _settings;
     private readonly MicCapture _mic = new();
     private readonly EnergyVad _vad = new();
-    private readonly BlockingCollection<float[]> _queue = new(new ConcurrentQueue<float[]>(), 8);
+    /// <summary>A finished phrase; DuringTalk when part of it was heard while Claudive was talking.</summary>
+    private sealed record Clip(float[] Samples, bool DuringTalk);
+    private readonly BlockingCollection<Clip> _queue = new(new ConcurrentQueue<Clip>(), 8);
+    private volatile bool _talkInPhrase;
     private readonly List<float> _pushBuffer = [];
     private readonly object _lock = new();
     private ISpeechToText? _stt;
@@ -203,7 +247,7 @@ public sealed class VoiceController : IDisposable
     public VoiceController(AppSettings settings)
     {
         _settings = settings;
-        Router = new VoiceRouter(settings.WakePhrases, settings.WakeFollowUpSeconds);
+        Router = new VoiceRouter(settings.WakePhrases, settings.AwakeMinutes * 60);
         _mic.Frame += OnFrame;
     }
 
@@ -224,7 +268,7 @@ public sealed class VoiceController : IDisposable
             _vad.Reset();
             _pushBuffer.Clear();
             _pushDown = false;
-            Router = new VoiceRouter(_settings.WakePhrases, _settings.WakeFollowUpSeconds);
+            Router = new VoiceRouter(_settings.WakePhrases, _settings.AwakeMinutes * 60);
         }
 
         if (mode == "off")
@@ -271,9 +315,22 @@ public sealed class VoiceController : IDisposable
     }
 
     /// <summary>Push-to-talk key state. Speech is taken from key down to key up.</summary>
+    /// <summary>Push to talk was spoiled (Shift held to type a capital): what was heard is dropped.</summary>
+    public void CancelPushToTalk()
+    {
+        if (Mode != "push") return;
+        bool was;
+        lock (_lock) { was = _pushDown; _pushDown = false; _pushBuffer.Clear(); }
+        if (!was) return;
+        if (_useMic) _mic.Stop();
+        Partial?.Invoke("");
+        Capturing?.Invoke(false);
+    }
+
     public void SetPushToTalk(bool down)
     {
         if (Mode != "push") return;
+        if (down) CutIn?.Invoke(); // holding the key to speak silences Claudive's voice at once
         if (_useMic)
         {
             if (down)
@@ -301,7 +358,7 @@ public sealed class VoiceController : IDisposable
         if (!down && _useMic) _mic.Stop();
         if (!down && clip == null) Partial?.Invoke("");
         Capturing?.Invoke(down || clip != null);
-        if (clip != null) _queue.TryAdd(clip);
+        if (clip != null) _queue.TryAdd(new Clip(clip, false));
     }
 
     private void OnFrame(float[] frame)
@@ -312,7 +369,8 @@ public sealed class VoiceController : IDisposable
             _lastLevelTicks = now;
             Level?.Invoke(Math.Min(1f, EnergyVad.Rms(frame) * 12f));
         }
-        if (IsMuted()) { if (Mode != "push") _vad.Reset(); return; }
+        bool talking = IsMuted();
+        if (talking && Mode == "push") return; // the key press already silenced the voice; this is its tail
 
         float[]? clip = null;
         bool inSpeech;
@@ -326,22 +384,37 @@ public sealed class VoiceController : IDisposable
             if (Mode == "off") return;
             clip = _vad.Push(frame);
             inSpeech = _vad.InSpeech;
+            // A pause mid-phrase: the worker reads the whole phrase so far once, for an early start.
+            // Each pause counts once ("Hey Claude ... open Notepad" has two).
+            if (!inSpeech || _vad.TrailingSilenceMs < SettleSilenceMs) _settleArmed = inSpeech;
+            else if (_settleArmed && !talking && Settling != null)
+            {
+                _settleArmed = false;
+                _settleWanted = _vad.PhraseId;
+            }
         }
 
+        if (talking && inSpeech) _talkInPhrase = true;
         if (inSpeech != _wasInSpeech)
         {
             _wasInSpeech = inSpeech;
             if (inSpeech) Capturing?.Invoke(true);
             else if (clip == null) { Capturing?.Invoke(false); Partial?.Invoke(""); } // too short to be speech
         }
-        if (clip != null && !_queue.TryAdd(clip)) Capturing?.Invoke(false); // backlog full: drop it
+        if (clip != null)
+        {
+            bool duringTalk = _talkInPhrase || talking;
+            _talkInPhrase = false;
+            if (!_queue.TryAdd(new Clip(clip, duringTalk))) Capturing?.Invoke(false); // backlog full: drop it
+        }
+        else if (!inSpeech) _talkInPhrase = talking;
     }
 
     private void WorkLoop()
     {
         while (!_disposed)
         {
-            float[]? clip;
+            Clip? clip;
             try
             {
                 if (!_queue.TryTake(out clip, 60))
@@ -355,11 +428,19 @@ public sealed class VoiceController : IDisposable
 
             string text = "";
             try { SpeechEnded?.Invoke(); } catch (Exception) { }
-            try { text = VoiceRouter.CollapseRepeats(_stt?.Transcribe(clip)); }
+            try { text = VoiceRouter.CollapseRepeats(_stt?.Transcribe(clip.Samples)); }
             catch (Exception ex) { Status?.Invoke("Speech could not be read: " + ex.Message); }
             finally { Capturing?.Invoke(false); }
 
             if (string.IsNullOrWhiteSpace(text)) { Partial?.Invoke(""); continue; }
+            if (clip.DuringTalk)
+            {
+                // Heard over Claudive's own voice: its own words heard back are dropped, and the user's
+                // words count only when they cut in on purpose.
+                if (BargeIn.IsEcho(text, SpokenText()) || !BargeIn.CutsIn(Router, text, IsConfirmPending())) { Partial?.Invoke(""); continue; }
+                CutIn?.Invoke();
+                if (BargeIn.IsQuiet(text) && !IsBusy() && !IsConfirmPending() && !IsPaused()) { Heard?.Invoke(text); continue; } // just "be quiet"
+            }
             Heard?.Invoke(text);
 
             var action = Router.Route(text, Mode, IsBusy(), IsConfirmPending(), IsPaused());
@@ -371,6 +452,7 @@ public sealed class VoiceController : IDisposable
                 case VoiceActionKind.ConfirmYes: ConfirmAnswered?.Invoke(true); break;
                 case VoiceActionKind.ConfirmNo: ConfirmAnswered?.Invoke(false); break;
                 case VoiceActionKind.WakeOnly: Woke?.Invoke(); break;
+                case VoiceActionKind.Sleep: Slept?.Invoke(); break;
                 case VoiceActionKind.AppCommand: AppCommand?.Invoke(action.Text); break;
                 case VoiceActionKind.DictationStart: DictationChanged?.Invoke(true); break;
                 case VoiceActionKind.DictationEnd: DictationChanged?.Invoke(false); break;
@@ -389,8 +471,9 @@ public sealed class VoiceController : IDisposable
     /// </summary>
     private void LivePass()
     {
+        SettlePass();
         var stt = _stt;
-        if (Partial == null || !_settings.LiveText || stt is not { SupportsLive: true }) return;
+        if (Partial == null || !_settings.LiveText || stt is not { SupportsLive: true } || IsMuted()) return;
         if (Environment.TickCount64 < _nextLiveTicks) return;
 
         float[] samples;
@@ -423,6 +506,43 @@ public sealed class VoiceController : IDisposable
         bool current;
         lock (_lock) current = Mode == "push" ? _pushDown && -_pushId == id : _vad.InSpeech && _vad.PhraseId == id;
         if (current && _queue.Count == 0 && !string.IsNullOrWhiteSpace(text)) Partial?.Invoke(text.Trim());
+    }
+
+    /// <summary>
+    /// After a pause mid-phrase: reads all of the phrase so far (the live guess may miss the last
+    /// word) and reports it through <see cref="Settling"/>, while the final text still waits.
+    /// </summary>
+    private void SettlePass()
+    {
+        int want = _settleWanted;
+        if (want < 0 || _stt is not { SupportsLive: true } stt) return; // engines that cannot read part of a phrase wait for the final text
+        _settleWanted = -1;
+        float[] samples;
+        lock (_lock)
+        {
+            if (Mode is "off" or "push" || !_vad.InSpeech || _vad.PhraseId != want) return;
+            samples = _vad.LiveSamples();
+        }
+        if (samples.Length < LiveMinSamples / 2 || samples.Length > LiveMaxSamples) return;
+        string text;
+        try { text = VoiceRouter.CollapseRepeats(stt.Transcribe(samples)).Trim(); }
+        catch (Exception) { return; }
+        bool current;
+        lock (_lock) current = _vad.InSpeech && _vad.PhraseId == want;
+        if (!current || _queue.Count > 0 || text.Length == 0) return;
+        if (_settings.LiveText) Partial?.Invoke(text);
+        try { Settling?.Invoke(text); } catch (Exception) { }
+    }
+
+    /// <summary>
+    /// The request a phrase so far would make, or null when it would not go to Claude as a request:
+    /// while dictating, or in wake mode without the wake phrase or an open follow-up.
+    /// </summary>
+    public string? RequestSoFar(string partial)
+    {
+        if (string.IsNullOrWhiteSpace(partial) || Router.Dictating || Mode is "off" or "push") return null;
+        if (Router.TryStripWake(partial, out var rest)) return rest.Length > 0 ? rest : null;
+        return Mode == "wake" && !Router.FollowUpOpen ? null : partial.Trim();
     }
 
     /// <summary>Runs recorded audio through the same path as the microphone. Used by tests.</summary>

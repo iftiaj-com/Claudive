@@ -47,7 +47,10 @@ public static partial class SelfTest
             SttEngine = "windows",
         };
 
-        var host = new AppHost(settings, withTray: false, withHooks: false);
+        var testCamera = new TestCardCamera();
+        SettingsWindow.CameraList = () => Task.FromResult(new List<(string Id, string Name)> { ("test-card", "Test card camera"), ("test-card-2", "Second test camera") });
+        SettingsWindow.CameraForTest = () => new TestCardCamera();
+        var host = new AppHost(settings, withTray: false, withHooks: false, testCamera);
         var confirmsAsked = new List<string>();
         bool confirmAnswer = true;
         host.AutoConfirm = q => { lock (confirmsAsked) confirmsAsked.Add(q); return confirmAnswer; };
@@ -119,7 +122,7 @@ public static partial class SelfTest
 
             var list = await Rpc("tools/list");
             var names = list?["result"]?["tools"]?.AsArray().Select(t => (string?)t?["name"]).ToList() ?? [];
-            string[] expected = ["look", "act", "open", "windows", "clipboard", "annotate", "say", "confirm", "routine"];
+            string[] expected = ["look", "act", "open", "wait", "watch", "windows", "clipboard", "annotate", "say", "confirm", "task", "camera"];
             Add("all tools are listed", expected.All(names.Contains), string.Join(",", names));
 
             // ---- eyes
@@ -254,6 +257,47 @@ public static partial class SelfTest
             r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{delete.Id}}"}],"look_after":false}""");
             Add("safety: after yes, the risky click goes through", !r.IsError && (bool?)State()?["deleted"] == true, FirstLines(r.Text, 1));
 
+            // ---- watching the screen: what changed, waiting on the PC, and watching in the background
+            r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{note.Id}}"}]}""");
+            string changesLine = r.Text.Split('\n').FirstOrDefault(l => l.StartsWith("Changes:")) ?? "";
+            Add("act: says what changed", !r.IsError && changesLine.Length > 0, changesLine);
+
+            var w1 = await Tool("wait", """{"until":"window","text":"Claudive TestPad","seconds":5}""");
+            Add("wait: a window that is open is found at once", !w1.IsError && w1.Text.StartsWith("Done waiting"), FirstLines(w1.Text, 1));
+            var waitClock = Stopwatch.StartNew();
+            var w2 = await Tool("wait", """{"until":"text","text":"zzz never shown zzz","seconds":2}""");
+            Add("wait: gives up after its time", !w2.IsError && w2.Text.StartsWith("Waited") && waitClock.Elapsed.TotalSeconds is >= 1.8 and < 9,
+                $"{waitClock.Elapsed.TotalSeconds:0.0} s: {FirstLines(w2.Text, 1)}");
+            var w3 = await Tool("wait", """{"until":"text","text":"Press me","seconds":5}""");
+            Add("wait: finds text inside the window in front", !w3.IsError && w3.Text.StartsWith("Done waiting"), FirstLines(w3.Text, 1));
+            var changeWait = Tool("wait", $$"""{"until":"change","area":[{{note.X - 160}},{{note.Y - 20}},{{note.X + 160}},{{note.Y + 20}}],"seconds":8}""");
+            await Task.Delay(700);
+            await Tool("act", $$"""{"steps":[{"do":"click","el":"{{note.Id}}"},{"do":"key","keys":"ctrl+a"},{"do":"type","text":"WWWWWWWWWWWWWWWWWWWWWWWW changed"}],"look_after":false}""");
+            var w4 = await changeWait;
+            Add("wait: notices when an area changes", !w4.IsError && w4.Text.StartsWith("Done waiting"), FirstLines(w4.Text, 1));
+            await Tool("act", $$"""{"steps":[{"do":"set","el":"{{note.Id}}","text":"set works"}],"look_after":false}""");
+
+            bool? watchHappened = null;
+            string watchText = "";
+            host.Orchestrator.Tools.WatchEnded += (ok, t) => { watchHappened = ok; watchText = t; };
+            var wa = await Tool("watch", """{"until":"window","text":"Claudive TestPad","message":"The TestPad is open.","minutes":1}""");
+            await WaitFor(() => watchHappened != null, 5000);
+            Add("watch: tells the user when it happens", !wa.IsError && watchHappened == true && watchText == "The TestPad is open.", $"{FirstLines(wa.Text, 1)} -> {watchHappened} \"{watchText}\"");
+            var wb = await Tool("watch", """{"until":"window","text":"zzz never open zzz","message":"never","minutes":1}""");
+            bool watchRunning = host.Orchestrator.Tools.BackgroundWatching;
+            host.Orchestrator.Tools.StopBackgroundWatch();
+            Add("watch: runs in the background until stopped", !wb.IsError && watchRunning && !host.Orchestrator.Tools.BackgroundWatching);
+
+            settings.BeforeSending = "countdown";
+            var cf1 = await Tool("confirm", """{"question":"Send \"hi\" to Sam?","kind":"send"}""");
+            var cf2 = await Tool("confirm", """{"question":"Buy the book?","kind":"buy"}""");
+            var cf3 = await Tool("confirm", """{"question":"Delete the draft?","kind":"delete"}""");
+            settings.BeforeSending = "ask";
+            bool counted;
+            lock (confirmsAsked) counted = confirmsAsked.Contains("countdown: Send \"hi\" to Sam?") && confirmsAsked.Contains("Buy the book?") && confirmsAsked.Contains("Delete the draft?");
+            Add("confirm: a send counts down when chosen; buying and deleting still ask", counted && !cf1.IsError && !cf2.IsError && !cf3.IsError,
+                string.Join(" | ", confirmsAsked.TakeLast(3)));
+
             r = await Tool("open", """{"target":"powershell"}""");
             Add("safety: open refuses a command shell", r.IsError && r.Text.Contains("runs commands"), FirstLines(r.Text, 1));
 
@@ -275,6 +319,76 @@ public static partial class SelfTest
                 File.WriteAllBytes(Path.Combine(outDir, "overlay.jpg"), ScreenCapture.ToJpeg(shot, 85));
             Add("annotate and say are accepted", !ann.IsError && !say.IsError, ann.Text + say.Text);
             settings.WorkMode = "do";
+
+            {
+                // ---- Phase B: new shapes, the × on a drawing (real click), "clear the drawings", the default color
+                settings.DrawColor = "green";
+                var nb = await Tool("annotate", $$"""{"shapes":[{"type":"underline","el":"{{note.Id}}","text":"Type here"},{"type":"number","el":"{{press.Id}}","text":"1"},{"type":"number","x":{{press.X + 140}},"y":{{press.Y}},"text":"2"}],"seconds":20}""");
+                await Task.Delay(600);
+                var ov = host.OverlaysForTest;
+                int groups = ov.Sum(o => o.MarkGroups);
+                var closer = ov.SelectMany(o => o.Closers).FirstOrDefault();
+                using (var shot = ScreenCapture.Capture(ScreenFrame.Create(0, ScreenCapture.MonitorBounds()[0], 1600)))
+                    File.WriteAllBytes(Path.Combine(outDir, "overlay-shapes.jpg"), ScreenCapture.ToJpeg(shot, 85));
+                bool xGone = false;
+                if (closer != null)
+                {
+                    var cp = closer.Button.PointToScreen(new System.Windows.Point(closer.Button.ActualWidth / 2, closer.Button.ActualHeight / 2));
+                    await Task.Run(() => host.Orchestrator.Input.Click((int)cp.X, (int)cp.Y, ClaudiveMouse.Left, 1, [], CancellationToken.None));
+                    await Task.Delay(400);
+                    xGone = ov.Sum(o => o.MarkGroups) == 0 && !ov.SelectMany(o => o.Closers).Any();
+                }
+                await Tool("annotate", $$"""{"shapes":[{"type":"circle","el":"{{press.Id}}"}],"seconds":20}""");
+                await Task.Delay(300);
+                int before = ov.Sum(o => o.MarkGroups);
+                bool phraseOk = Claudive.Core.Voice.VoiceRouter.AppCommandFor("Clear the drawings.") == "drawings";
+                host.ClearDrawings();
+                await Task.Delay(300);
+                bool cleared = ov.Sum(o => o.MarkGroups) == 0;
+                settings.DrawColor = "orange";
+                Add("drawings: underline and number shapes, × removes one on a real click, \"clear the drawings\" removes all",
+                    !nb.IsError && groups == 1 && closer != null && xGone && before == 1 && phraseOk && cleared,
+                    $"tool error {nb.IsError}, drawings {groups}, × shown {closer != null}, × click removed it {xGone}, again {before}, phrase {phraseOk}, cleared {cleared}");
+            }
+            {
+                // ---- Phase B: a caption next to Claude's work, then larger and yellow
+                var scr0 = ScreenCapture.MonitorBounds()[0];
+                settings.ToastDo = 5;
+                settings.CaptionPlace = "near";
+                var spot = new System.Drawing.Point(scr0.X + 420, scr0.Y + 300);
+                host.ShowClick(spot.X, spot.Y);
+                host.ShowCaption("Clicked Save. Your file is saved.", speak: false);
+                await Task.Delay(500);
+                var placed = host.Toast.Placed;
+                bool near = placed.Top > spot.Y && placed.Top - spot.Y < 120 && placed.Left <= spot.X && placed.Right > spot.X;
+                var area = System.Drawing.Rectangle.Intersect(scr0, new System.Drawing.Rectangle(spot.X - 120, spot.Y - 80, 760, 260));
+                using (var cb = ScreenCapture.CaptureScaled(area, area.Size)) File.WriteAllBytes(Path.Combine(outDir, "caption-near.jpg"), ScreenCapture.ToJpeg(cb, 90));
+                int normalHeight = placed.Height;
+
+                bool bigger = Claudive.Core.Voice.VoiceRouter.AppCommandFor("make the captions bigger") == "caption:bigger"
+                              && Claudive.Core.Voice.VoiceRouter.AppCommandFor("Make the captions yellow.") == "caption:color:yellow"
+                              && Claudive.Core.Voice.VoiceRouter.AppCommandFor("make the text bigger") == null;   // the page in front, not the captions
+                settings.CaptionSize = "larger";
+                settings.CaptionColor = "yellow";
+                host.ShowCaption("Clicked Save. Your file is saved.", speak: false);
+                await Task.Delay(500);
+                var placed2 = host.Toast.Placed;
+                area = System.Drawing.Rectangle.Intersect(scr0, new System.Drawing.Rectangle(spot.X - 120, spot.Y - 80, 900, 300));
+                using (var cb = ScreenCapture.CaptureScaled(area, area.Size)) File.WriteAllBytes(Path.Combine(outDir, "caption-large.jpg"), ScreenCapture.ToJpeg(cb, 90));
+                bool grew = placed2.Height > normalHeight;
+
+                settings.CaptionPlace = "bottom";
+                host.ShowCaption("Back at the bottom.", speak: false);
+                await Task.Delay(400);
+                bool bottom = host.Toast.Placed.Bottom > scr0.Bottom - 200;
+                host.Toast.Dismiss();
+                settings.CaptionSize = "normal";
+                settings.CaptionColor = "white";
+                settings.ToastDo = 1;
+                Add("captions: next to Claude's work, larger and yellow, phrases, back at the bottom",
+                    near && grew && bigger && bottom,
+                    $"spot {spot}, caption {placed}, near {near}; larger height {placed2.Height} vs {normalHeight}; phrases {bigger}; bottom {bottom}");
+            }
 
             // The bar can be kept out of captures. Compare its area with the setting on and off.
             // The strip sampled is the top of the orange Send button, which no dark app behind the bar looks like.
@@ -453,7 +567,7 @@ public static partial class SelfTest
             await Task.Delay(300);
             File.WriteAllBytes(Path.Combine(outDir, "bar-live.jpg"), BarShot());
             host.Bar.SetLive("");
-            host.Bar.ShowSetup("Claude is not signed in on this PC. Open a terminal, run \"claude auth login\", then press Check again.");
+            host.Bar.ShowSetup(Claudive.Core.Agent.Orchestrator.NotSignedIn);
             await Task.Delay(400);
             File.WriteAllBytes(Path.Combine(outDir, "bar-setup.jpg"), BarShot());
             host.Bar.ShowSetup(null);
@@ -598,6 +712,110 @@ public static partial class SelfTest
                 await Snap("ui-mic-menu.jpg", Around(host.Bar, 0, 260)); shots.Add("mic");
                 host.Bar.LastMenu!.IsOpen = false;
 
+                // ---- the camera: Claudive's own window, with a stand-in camera (never the real webcam)
+                {
+                    var hub = host.Orchestrator.Camera;
+                    var offTool = await Tool("camera", "{}");
+                    await host.CameraCommandAsync("open");
+                    var cw = Stopwatch.StartNew();
+                    while (cw.ElapsedMilliseconds < 4000 && !(host.CameraWindowForTest?.IsVisible == true && testCamera.Latest != null)) await Task.Delay(50);
+                    await Task.Delay(400);
+                    var camWin = host.CameraWindowForTest;
+                    bool shown = camWin?.IsVisible == true;
+                    // The camera window follows Appearance > Show Claudive in screen recordings (on in this test).
+                    GetWindowDisplayAffinity(camWin?.Handle ?? 0, out uint shownAffinity);
+                    host.Settings.HideFromCapture = true; camWin?.ApplyCaptureSetting();
+                    GetWindowDisplayAffinity(camWin?.Handle ?? 0, out uint affinity);
+                    host.Settings.HideFromCapture = false; camWin?.ApplyCaptureSetting();
+                    affinity = shownAffinity == 0 ? affinity : 0;
+                    string barOn = host.Bar.CameraText.Text;
+                    if (camWin != null)
+                    {
+                        camWin.AllowCaptureForTest(true);
+                        await Task.Delay(150);
+                        await Snap("ui-camera-window.jpg", Around(camWin, 0, 0));
+                        camWin.AllowCaptureForTest(false);
+                    }
+                    await Snap("ui-camera-bar.jpg", Around(host.Bar, 0, 0));
+                    host.Bar.CameraButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    await Task.Delay(300);
+                    await Snap("ui-camera-menu.jpg", Around(host.Bar, 0, 200));
+                    var camMenu = host.Bar.LastMenu?.Items.OfType<System.Windows.Controls.MenuItem>().Select(m => m.Header as string).ToList() ?? [];
+                    host.Bar.LastMenu!.IsOpen = false;
+                    await host.CameraCommandAsync("hide");
+                    await Task.Delay(200);
+                    bool camHidden = camWin?.IsVisible == false && hub.IsOn && host.Bar.CameraText.Text == "On (hidden)";
+                    await host.CameraCommandAsync("show");
+                    await Task.Delay(200);
+                    bool back = camWin?.IsVisible == true;
+                    await host.CameraCommandAsync("keep");
+                    await Task.Delay(200);
+                    bool kept = hub.Mode == Claudive.Core.Camera.CameraMode.KeptOn && host.Bar.CameraText.Text == "Kept on" && hub.SecondsLeft == null;
+                    var onTool = await Tool("camera", "{}");
+                    await host.CameraCommandAsync("off");
+                    await Task.Delay(200);
+                    bool off = !hub.IsOn && camWin?.IsVisible == false && host.Bar.CameraText.Text == "Off";
+                    // A stop also turns the camera off.
+                    await host.CameraCommandAsync("open");
+                    await host.Orchestrator.StopAsync();
+                    await Task.Delay(300);
+                    bool stopOff = !hub.IsOn;
+                    Add("camera: window opens, is kept out of screenshots, hides, shows, stays on, and turns off (also on stop)",
+                        shown && affinity == 0x11 && barOn == "On" && camHidden && back && kept && off && stopOff && camMenu.Count == 4,
+                        $"shown {shown}, out of screenshots {affinity == 0x11}, bar \"{barOn}\", menu [{string.Join(" | ", camMenu)}], hidden {camHidden}, back {back}, kept {kept}, off {off}, stop turns off {stopOff}");
+                    Add("camera tool: refused while off, a picture while on",
+                        offTool.IsError && offTool.Text.Contains("The camera is off") && !onTool.IsError && onTool.Image is { Length: > 1000 },
+                        $"off: {FirstLines(offTool.Text, 1)} | on: {(onTool.Image?.Length ?? 0) / 1024} KB");
+                    // ---- Appearance: Claudive in screen recordings, but never in Claude's own screenshots
+                    {
+                        bool wasHide = host.Settings.HideFromCapture;
+                        host.Settings.HideFromCapture = false;
+                        host.ApplyCaptureEverywhere();
+                        host.Bar.ApplyCaptureSetting();
+                        await Task.Delay(200);
+                        var own = Claudive.Core.Screen.OwnWindows.List();
+                        bool allShown = own.Count > 0 && own.All(h => GetWindowDisplayAffinity(h, out uint a1) && a1 == 0);
+                        bool hiddenForClaude, backAfter;
+                        using (Claudive.Core.Screen.OwnWindows.HideForCapture())
+                            hiddenForClaude = own.All(h => GetWindowDisplayAffinity(h, out uint a2) && a2 == 0x11);
+                        backAfter = own.All(h => GetWindowDisplayAffinity(h, out uint a3) && a3 == 0);
+                        // Pixels, not just flags: the bar's area with and without the hiding step.
+                        var recArea = System.Drawing.Rectangle.Inflate(Around(host.Bar, 0, 0), -14, -14);
+                        double barDiff = 0;
+                        if (host.Bar.IsVisible && recArea.Width > 20 && recArea.Height > 10)
+                        {
+                            using var withBar = Claudive.Core.Screen.ScreenCapture.CaptureScaled(recArea, recArea.Size);
+                            System.Drawing.Bitmap noBar;
+                            using (Claudive.Core.Screen.OwnWindows.HideForCapture())
+                                noBar = Claudive.Core.Screen.ScreenCapture.CaptureScaled(recArea, recArea.Size);
+                            using (noBar)
+                            {
+                                long sum = 0; int n = 0;
+                                for (int y = 0; y < recArea.Height; y += 4)
+                                    for (int x = 0; x < recArea.Width; x += 4)
+                                    {
+                                        var c1 = withBar.GetPixel(x, y); var c2 = noBar.GetPixel(x, y);
+                                        sum += Math.Abs(c1.R - c2.R) + Math.Abs(c1.G - c2.G) + Math.Abs(c1.B - c2.B); n++;
+                                    }
+                                barDiff = sum / (double)n;
+                            }
+                        }
+                        var obs = host.Orchestrator.Tools.Observe();
+                        bool stillShownAfterLook = own.All(h => GetWindowDisplayAffinity(h, out uint a4) && a4 == 0);
+                        host.Settings.HideFromCapture = true;
+                        host.ApplyCaptureEverywhere();
+                        host.Bar.ApplyCaptureSetting();
+                        bool hiddenAgain = own.All(h => !Native.IsWindowVisible(h) || (GetWindowDisplayAffinity(h, out uint a5) && a5 == 0x11));
+                        host.Settings.HideFromCapture = wasHide;
+                        host.ApplyCaptureEverywhere();
+                        host.Bar.ApplyCaptureSetting();
+                        Add("recordings: switch on shows every Claudive window; Claude's screenshot hides them only while it is taken; switch off hides them again",
+                            allShown && hiddenForClaude && backAfter && stillShownAfterLook && obs.Jpeg.Length > 1000 && hiddenAgain && barDiff > 8,
+                            $"{own.Count} windows, bar pixels differ by {barDiff:0.0} when hidden for Claude, shown {allShown}, hidden for Claude {hiddenForClaude}, back after {backAfter}, after a look {stillShownAfterLook}, off again {hiddenAgain}");
+                    }
+
+                }
+
                 host.Collapse();
                 await Task.Delay(300);
                 host.Orb.ShowMenu();
@@ -605,7 +823,45 @@ public static partial class SelfTest
                 host.Orb.LastMenu!.IsOpen = false;
                 host.Expand(focus: false);
 
-                var sw = new SettingsWindow(settings, "test engine") { WindowStartupLocation = WindowStartupLocation.Manual, Left = 120, Top = 120, Height = 640, Topmost = true };
+                // A made-up account, so the Brain page can be shown in each state without touching a real sign-in.
+                Claudive.Core.Brain.ClaudeCli.AuthStatus fakeAccount = new(true, "signed in", "someone@example.com", "Team plan");
+                bool fakeWaiting = false;
+                var fakeLink = new ClaudeAccountLink
+                {
+                    Current = () => fakeAccount,
+                    SignIn = () => fakeWaiting = true,
+                    SignOut = async () => { await Task.Delay(150); fakeAccount = new(false, "not signed in"); },
+                    Waiting = () => fakeWaiting,
+                };
+                // Phase C: About you, Custom Instructions and Tasks, with stores in the test's own folder.
+                var testPersonal = new Claudive.Core.Memory.PersonalInfo { Name = "Sam", SignOff = "Best regards, Sam" };
+                if (host.Orchestrator.Tasks.Get("Follow up on Tabby Migration") == null)
+                    host.Orchestrator.Tasks.Save(new Claudive.Core.Memory.UserTask
+                    {
+                        Name = "Follow up on Tabby Migration", Triggers = ["follow up on tabby migration"], Platform = "whatsapp", Contact = "Mahim",
+                        Why = "Get the migration date confirmed", SoFar = "Dec 20: asked Mahim for the date. No reply yet.",
+                    });
+                if (host.Orchestrator.Tasks.Get("Weekly report") == null)
+                    host.Orchestrator.Tasks.Save(new Claudive.Core.Memory.UserTask
+                    {
+                        Name = "Weekly report", Triggers = ["send the weekly report"], Platform = "gmail", Contact = "someone@example.com",
+                        SendFrom = "me@example.com", Enabled = false,
+                    });
+                var personalLink = new PersonalLink
+                {
+                    Personal = testPersonal,
+                    PersonalPath = Path.Combine(outDir, "data", "personal-test.dat"),
+                    Tasks = host.Orchestrator.Tasks,
+                    Memory = host.Orchestrator.Memory,
+                    Run = _ => { },
+                };
+                // Phases D and E: plan use as Claude reports it, and the activity log.
+                host.Orchestrator.Plan.Update(new Claudive.Core.Brain.PlanUsageEvent(
+                    [new("five_hour", 0.42, DateTimeOffset.Now.AddHours(3)), new("seven_day", 0.23, DateTimeOffset.Now.AddDays(4))], "allowed"));
+                host.Orchestrator.Log.Write("open Notepad");
+                host.Orchestrator.Log.Write("type \"hello, from the self-test\"");
+                var usageLink = new UsageLink { Plan = host.Orchestrator.Plan, Meter = host.Orchestrator.Usage, LogsDir = Claudive.Core.AppPaths.LogsDir };
+                var sw = new SettingsWindow(settings, "test engine", fakeLink, personalLink, usageLink) { WindowStartupLocation = WindowStartupLocation.Manual, Left = 120, Top = 120, Height = 640, Topmost = true };
                 sw.Show();
                 await Task.Delay(400);
                 await Task.Delay(400);
@@ -614,13 +870,63 @@ public static partial class SelfTest
                 if (combo != null) combo.IsDropDownOpen = true;
                 await Snap("ui-settings-dropdown.jpg", Frame(sw)); shots.Add("dropdown");
                 if (combo != null) combo.IsDropDownOpen = false;
+                {
+                    // ---- Phase A: mic level bar and reply voice rows on the Voice page
+                    await Task.Delay(600);
+                    var texts = FindAll<System.Windows.Controls.TextBlock>(sw).Select(t => t.Text).ToList();
+                    bool meter = texts.Any(t => t is "Speak to test it." or "It hears you." || t.StartsWith("The microphone could not be opened"));
+                    bool voiceRow = texts.Contains("Reply voice") && texts.Contains("Reading speed");
+                    var testBtn = FindAll<System.Windows.Controls.Button>(sw).FirstOrDefault(b => b.Content as string == "Test");
+                    Add("voice page: mic level bar and reply voice rows", meter && voiceRow && testBtn != null,
+                        $"meter {meter}, voice rows {voiceRow}, test button {testBtn != null}, voices {Claudive.Core.Voice.Speaker.InstalledVoices().Count}");
+                    FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault()?.ScrollToVerticalOffset(380);
+                    await Task.Delay(300);
+                    await Snap("ui-settings-voice-speech.jpg", Frame(sw));
+                    FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault()?.ScrollToTop();
+                }
+                {
+                    // ---- Phase C pictures: About you, Custom Instructions, the Tasks list and its form
+                    sw.ShowPage("Personalization");
+                    await Task.Delay(300);
+                    await Snap("ui-settings-aboutyou.jpg", Frame(sw));
+                    var texts = FindAll<System.Windows.Controls.TextBlock>(sw).Select(t => t.Text).ToList();
+                    bool aboutRows = texts.Contains("About you") && texts.Contains("Sign-off") && texts.Contains("How I write")
+                                     && texts.Any(t => t.StartsWith("e.g. Short and friendly"));
+                    sw.ShowPage("Brain");
+                    await Task.Delay(300);
+                    var scroller = FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault();
+                    scroller?.ScrollToVerticalOffset(560);
+                    await Task.Delay(300);
+                    await Snap("ui-settings-instructions.jpg", Frame(sw));
+                    scroller?.ScrollToBottom();
+                    await Task.Delay(300);
+                    await Snap("ui-settings-tasks.jpg", Frame(sw));
+                    texts = FindAll<System.Windows.Controls.TextBlock>(sw).Select(t => t.Text).ToList();
+                    bool brainRows = texts.Contains("Custom Instructions") && texts.Contains("Tasks") && texts.Contains("Follow up on Tabby Migration")
+                                     && texts.Contains("Remember earlier conversations");
+                    var editBtn = FindAll<System.Windows.Controls.Button>(sw).FirstOrDefault(b => b.Content as string == "Edit");
+                    editBtn?.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    await Task.Delay(300);
+                    scroller?.ScrollToBottom();
+                    await Task.Delay(300);
+                    await Snap("ui-settings-task-edit.jpg", Frame(sw));
+                    texts = FindAll<System.Windows.Controls.TextBlock>(sw).Select(t => t.Text).ToList();
+                    bool form = texts.Contains("Edit task") && texts.Contains("Voice triggers") && texts.Contains("What happened so far") && texts.Contains("Send from");
+                    var cancelBtn = FindAll<System.Windows.Controls.Button>(sw).FirstOrDefault(b => b.Content as string == "Cancel" && b.IsVisible && !b.IsCancel);
+                    cancelBtn?.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    await Task.Delay(200);
+                    Add("settings: About you, Custom Instructions, memory and Tasks with its form", aboutRows && brainRows && form,
+                        $"about you {aboutRows}, brain rows {brainRows}, task form {form}");
+                    scroller?.ScrollToTop();
+                    sw.ShowPage("Voice");
+                }
                 foreach (var page in sw.PageNames.Skip(1))
                 {
                     sw.ShowPage(page);
                     await Task.Delay(300);
                     await Snap($"ui-settings-{page.ToLowerInvariant()}.jpg", Frame(sw));
                 }
-                sw.ShowPage("Toasts");
+                sw.ShowPage("Captions");
                 await Task.Delay(200);
                 foreach (var rb in FindAll<System.Windows.Controls.RadioButton>(sw))
                     if (rb.Content as string == "Teach") rb.IsChecked = true;
@@ -632,6 +938,193 @@ public static partial class SelfTest
                 if (teachBox != null) teachBox.IsDropDownOpen = false;
                 shots.Add("settings pages");
                 {
+                    // ---- shortcuts: key caps with "or", recording, and the on-screen keyboard
+                    sw.ShowPage("Voice");
+                    await Task.Delay(300);
+                    var boxes = FindAll<KeyBindingBox>(sw).ToList();
+                    FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault()?.ScrollToVerticalOffset(60);
+                    await Task.Delay(300);
+                    await Snap("ui-settings-keys.jpg", Frame(sw));
+                    string pttShown = boxes.Count > 0 ? boxes[0].Value : "";
+                    bool refused = false, swapOk = false;
+                    string swapNote = "";
+                    if (boxes.Count > 1)
+                    {
+                        boxes[1].Commit([0x78], adding: true);                          // F9 as an "or"
+                        try { boxes[1].Commit([0x41], adding: true); } catch { }       // "A" alone is refused
+                        refused = boxes[1].Options.Count == 2;
+                        await Task.Delay(200);
+                        await Snap("ui-settings-keys-or.jpg", Frame(sw));
+                        boxes[0].MergeAt(1);                                          // or -> and
+                        string merged = boxes[0].Value;
+                        await Task.Delay(200);
+                        await Snap("ui-settings-keys-and.jpg", Frame(sw));
+                        boxes[0].SplitAt(0, 1);                                       // and -> or
+                        string split = boxes[0].Value;
+                        boxes[1].ResetToDefault();
+                        swapOk = merged == "Left Shift + Right Shift" && split == "Left Shift or Right Shift" && boxes[1].Value == "Ctrl + Alt + Space";
+                        swapNote = $"merged \"{merged}\", split \"{split}\", reset \"{boxes[1].Value}\"";
+                        boxes[1].Commit([0x78], adding: true);
+                        boxes[0].StartRecording(adding: false);
+                        await Task.Delay(200);
+                        await Snap("ui-settings-keys-recording.jpg", Frame(sw));
+                        boxes[0].StopRecording();
+                    }
+                    var pick = new KeyboardPicker("Push-to-talk key", canAdd: true) { Owner = sw, Topmost = true };
+                    pick.Show();
+                    pick.Toggle(Claudive.Core.Input.KeyBinding.LCtrl);
+                    pick.Toggle(0x78);
+                    await Task.Delay(400);
+                    await Snap("ui-keyboard-picker.jpg", Frame(pick));
+                    string picked = string.Join("+", pick.Keys);
+                    pick.Close();
+                    Add("shortcuts: shown as keys, \"or\" adds a choice, typing keys are refused, keyboard picks keys",
+                        pttShown == "Left Shift or Right Shift" && refused && swapOk && boxes.Count == 2 && boxes[1].Value == "Ctrl + Alt + Space or F9" && picked == "162+120",
+                        $"push-to-talk \"{pttShown}\", hotkey \"{(boxes.Count > 1 ? boxes[1].Value : "")}\", refused={refused}, picked {picked}, {swapNote}");
+                }
+                {
+                    // ---- the Brain page: account states, and signing out asks first
+                    System.Windows.Controls.Button? Btn(string text) =>
+                        FindAll<System.Windows.Controls.Button>(sw).FirstOrDefault(b => b.Content as string == text && b.IsVisible);
+                    bool Shows(string text) => FindAll<System.Windows.Controls.TextBlock>(sw).Any(t => t.IsVisible && t.Text == text);
+                    void Press(System.Windows.Controls.Button? b) => b?.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    sw.ShowPage("Brain");
+                    await Task.Delay(400);
+                    await Snap("ui-settings-brain-connected.jpg", Frame(sw));
+                    bool connected = Shows("Connected") && Shows("Team plan \u00B7 someone@example.com") && Btn("Sign out") != null && Btn("Switch account") != null;
+                    Press(Btn("Sign out"));
+                    await Task.Delay(300);
+                    await Snap("ui-settings-brain-signout-ask.jpg", Frame(sw));
+                    bool asked = Shows("Sign out of Claude? Claudive stops working until you sign in again.") && !Shows("Connected");
+                    Press(Btn("Sign out"));
+                    await Task.Delay(600);
+                    await Snap("ui-settings-brain-signedout.jpg", Frame(sw));
+                    bool signedOut = Shows("Not connected") && Btn("Sign in") != null;
+                    Press(Btn("Sign in"));
+                    fakeLink.RaiseChanged();
+                    await Task.Delay(400);
+                    await Snap("ui-settings-brain-waiting.jpg", Frame(sw));
+                    bool waitingShown = Shows("Waiting for you to sign in\u2026") && Btn("Open sign-in again") != null;
+                    Add("brain page: shows the account, asks before signing out, then offers sign-in", connected && asked && signedOut && waitingShown,
+                        $"connected={connected} asked={asked} signedOut={signedOut} waiting={waitingShown}");
+
+                    // ---- Safety: the countdown rows show only with Count down picked
+                    sw.ShowPage("Safety");
+                    await Task.Delay(300);
+                    bool hiddenFirst = !Shows("Always ask before deleting");
+                    foreach (var rb in FindAll<System.Windows.Controls.RadioButton>(sw))
+                        if (System.Windows.Automation.AutomationProperties.GetName(rb) == "Count down") rb.IsChecked = true;
+                    await Task.Delay(300);
+                    await Snap("ui-settings-safety-countdown.jpg", Frame(sw));
+                    FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault()?.ScrollToVerticalOffset(400);
+                    await Task.Delay(300);
+                    await Snap("ui-settings-safety-takeover.jpg", Frame(sw));
+                    bool rowsShown = Shows("Always ask before deleting") && Shows("Countdown");
+                    Add("safety page: countdown length and the delete switch show only with Count down", hiddenFirst && rowsShown, $"hidden first={hiddenFirst} shown after={rowsShown}");
+
+                    // ---- Safety: blocked-app chips, keeping the log, Recent actions (closed at first) and CSV
+                    var safetyScroll = FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault();
+                    safetyScroll?.ScrollToVerticalOffset(700);
+                    await Task.Delay(300);
+                    await Snap("ui-settings-safety-blocked.jpg", Frame(sw));
+                    bool chips = Shows("KeePass") && Shows("Add app");
+                    var removeKeePass = FindAll<System.Windows.Controls.Button>(sw).FirstOrDefault(b => System.Windows.Automation.AutomationProperties.GetName(b) == "Remove KeePass");
+                    removeKeePass?.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    await Task.Delay(150);
+                    bool removed = !FindAll<System.Windows.Controls.TextBlock>(sw).Any(t => t.Text == "KeePass" && t.IsVisible);
+                    var appBox = FindAll<System.Windows.Controls.TextBox>(sw).FirstOrDefault(b => System.Windows.Automation.AutomationProperties.GetName(b) == "App to block");
+                    if (appBox != null) appBox.Text = "Signal";
+                    FindAll<System.Windows.Controls.Button>(sw).FirstOrDefault(b => b.Content as string == "Add app")?.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    await Task.Delay(150);
+                    bool added = FindAll<System.Windows.Controls.TextBlock>(sw).Any(t => t.Text == "Signal" && t.IsVisible);
+                    bool closedFirst = !Shows("Download as CSV");
+                    safetyScroll?.ScrollToBottom();
+                    await Task.Delay(300);
+                    await Snap("ui-settings-safety-log-closed.jpg", Frame(sw));
+                    sw.OpenRecentActions();
+                    await Task.Delay(300);
+                    safetyScroll?.ScrollToBottom();
+                    await Task.Delay(300);
+                    await Snap("ui-settings-safety-log-open.jpg", Frame(sw));
+                    bool openShows = Shows("Download as CSV") && Shows("Open log folder") && FindAll<System.Windows.Controls.TextBlock>(sw).Any(t => t.IsVisible && t.Text == "open Notepad");
+                    string csvPath = Path.Combine(outDir, "log-export.csv");
+                    int csvCount = sw.ExportLogCsv(csvPath, 7);
+                    string csvText = File.Exists(csvPath) ? File.ReadAllText(csvPath) : "";
+                    bool csvOk = csvCount >= 2 && csvText.StartsWith("Date,Time,Action", StringComparison.Ordinal);
+                    csvOk &= csvText.Contains("\"type \"\"hello, from the self-test\"\"\"");
+                    sw.OpenRecentActions();
+                    await Task.Delay(150);
+                    bool closedAgain = !Shows("Download as CSV");
+                    Add("safety page: blocked-app chips, Recent actions opens and closes, CSV download",
+                        chips && removed && added && closedFirst && openShows && csvOk && closedAgain,
+                        $"chips {chips}, remove {removed}, add {added}, closed first {closedFirst}, open shows list {openShows}, csv {csvCount} steps ok={csvOk}, closes {closedAgain}");
+
+                    // ---- Brain: the Usage group
+                    sw.ShowPage("Brain");
+                    await Task.Delay(300);
+                    var brainScroll = FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault();
+                    var usageTitle = FindAll<System.Windows.Controls.TextBlock>(sw).FirstOrDefault(t => t.Text == "Usage");
+                    if (usageTitle != null && brainScroll != null)
+                        brainScroll.ScrollToVerticalOffset(usageTitle.TransformToAncestor(brainScroll).Transform(new Point(0, 0)).Y + brainScroll.VerticalOffset - 10);
+                    await Task.Delay(300);
+                    await Snap("ui-settings-usage.jpg", Frame(sw));
+                    bool usageRows = Shows("Plan use") && FindAll<System.Windows.Controls.TextBlock>(sw).Any(t => t.Text == "5-hour 42% \u00B7 weekly 23%")
+                                     && Shows("Tell me at") && Shows("Pause and ask at") && Shows("Daily token budget");
+                    Add("brain page: Usage group shows the plan's use and the levels", usageRows, $"rows {usageRows}");
+
+                    // ---- Appearance: the bar's usage text follows the two switches
+                    {
+                        var ls = new Claudive.Core.AppSettings();
+                        string both = AppHost.UsageLabel(ls, 12400, 0.42);
+                        ls.ShowPlanPercent = false; string tokensOnly = AppHost.UsageLabel(ls, 12400, 0.42);
+                        ls.ShowTokenUsage = false; string none = AppHost.UsageLabel(ls, 12400, 0.42);
+                        ls.ShowPlanPercent = true; string planOnly = AppHost.UsageLabel(ls, 12400, 0.42);
+                        sw.ShowPage("Appearance");
+                        await Task.Delay(400);
+                        bool switches = Shows("Show tokens used") && Shows("Show plan %");
+                        await Snap("ui-settings-appearance-usage.jpg", Frame(sw));
+                        Add("appearance: switches show or hide tokens and plan % on the bar",
+                            switches && both.Contains("tokens today") && both.Contains("plan 42%") && !tokensOnly.Contains("plan") && none.Length == 0 && planOnly == "plan 42%",
+                            $"both \"{both}\" | tokens \"{tokensOnly}\" | none \"{none}\" | plan \"{planOnly}\" | switches {switches}");
+                    }
+
+                    // ---- Camera: its own page, two cameras found, a live test view
+                    sw.ShowPage("Camera");
+                    await Task.Delay(500);
+                    var camChoices = sw.CameraChoicesForTest;
+                    SettingsWindow.TestViewCapturable = true;
+                    await sw.TestCameraForTest();
+                    await Task.Delay(900);
+                    string camTestText = sw.CameraTestTextForTest;
+                    bool camRows = Shows("Turn off after") && Shows("Camera hotkey") && Shows("Picture size") && Shows("Mirror view") && Shows("Show the window") && Shows("Window position")
+                                   && Shows("Open the camera when I ask");
+                    await Snap("ui-settings-camera.jpg", Frame(sw));
+                    var camScroll = FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault();
+                    camScroll?.ScrollToBottom();
+                    await Task.Delay(400);
+                    await Snap("ui-settings-camera-2.jpg", Frame(sw));
+                    camScroll?.ScrollToTop();
+                    bool twoCams = camChoices.Count == 3 && camChoices.Contains("Test card camera") && camChoices.Contains("Second test camera");
+                    bool testRuns = camTestText.StartsWith("The camera works", StringComparison.Ordinal);
+                    Add("camera page: its own section after Voice, lists two cameras, the test view runs, and its options",
+                        sw.PageNames.IndexOf("Camera") == 1 && twoCams && testRuns && camRows,
+                        $"pages [{string.Join(", ", sw.PageNames)}], cameras [{string.Join(", ", camChoices)}], test \"{camTestText}\", rows {camRows}");
+                    brainScroll?.ScrollToTop();
+
+                    // ---- the countdown itself: it goes ahead when the time runs out, and Cancel stops it
+                    var cdClock = Stopwatch.StartNew();
+                    var cd = host.Confirm.Countdown("Send \u201CYou won 20 ringgit!\u201D to Alma on WhatsApp?", 3, CancellationToken.None);
+                    await Task.Delay(900);
+                    await Snap("ui-countdown.jpg", Frame(host.Confirm));
+                    bool wentAhead = await cd;
+                    double took = cdClock.Elapsed.TotalSeconds;
+                    var cd2 = host.Confirm.Countdown("Send it?", 5, CancellationToken.None);
+                    await Task.Delay(300);
+                    Press(host.Confirm.DenyButton);
+                    bool stopped = !await cd2;
+                    Add("countdown: goes ahead when the time runs out, and Cancel stops it", wentAhead && took is > 2.5 and < 5 && stopped, $"went ahead={wentAhead} after {took:0.0} s, stopped={stopped}");
+                }
+                {
                     // ---- the orb shows the chosen avatar, in 2D or 3D, and can float
                     sw.ShowPage("Personalization");
                     await Task.Delay(400);
@@ -642,10 +1135,10 @@ public static partial class SelfTest
                     var facingSlider = FindAll<System.Windows.Controls.Slider>(sw).FirstOrDefault();
                     if (facingSlider != null) { facingSlider.Value = 0; await Task.Delay(300); await Snap("ui-settings-facing-left.jpg", Frame(sw)); facingSlider.Value = 2; }
                     // As in the report: "Large" picked and holding the keyboard focus; its edges must not be cut.
-                    sw.ShowPage("Claude");
+                    sw.ShowPage("Brain");
                     await Task.Delay(400);
                     foreach (var rb in FindAll<System.Windows.Controls.RadioButton>(sw))
-                        if (System.Windows.Automation.AutomationProperties.GetName(rb) == "Large (Slower)") { rb.IsChecked = true; rb.Focus(); }
+                        if (System.Windows.Automation.AutomationProperties.GetName(rb) == "Deliberate (Easy to watch)") { rb.IsChecked = true; rb.Focus(); }
                     FindAll<System.Windows.Controls.ScrollViewer>(sw).FirstOrDefault()?.ScrollToVerticalOffset(220);
                     await Task.Delay(400);
                     await Snap("ui-settings-segment-focus.jpg", Frame(sw));
@@ -695,9 +1188,16 @@ public static partial class SelfTest
             }
 
             // ---- other tools
-            var rt = await Tool("routine", """{"action":"save","name":"morning","steps":"Open the calendar. Open the mail app."}""");
-            var rg = await Tool("routine", """{"action":"get","name":"Morning"}""");
-            Add("routine: save and get", !rt.IsError && rg.Text.Contains("Open the calendar"), rg.Text);
+            var rt = await Tool("task", """{"action":"save","name":"Follow up on Tabby Migration","triggers":["follow up on tabby migration"],"platform":"whatsapp","contact":"Mahim","why":"Get the migration date confirmed","so_far":"Dec 20: asked Mahim for the date. No reply yet."}""");
+            var rg = await Tool("task", """{"action":"get","name":"follow up on tabby migration"}""");
+            var rn = await Tool("task", """{"action":"note","name":"Follow up on Tabby Migration","line":"Sent a reminder about the date."}""");
+            var saved = host.Orchestrator.Tasks.Get("Follow up on Tabby Migration");
+            var matched = host.Orchestrator.Tasks.Match("Hey Claude, follow up on tabi migration please");
+            string tasksFile = Claudive.Core.AppPaths.TasksFile;
+            bool sealedOnDisk = File.Exists(tasksFile) && !File.ReadAllText(tasksFile).Contains("Mahim");
+            Add("task: save, get, note, a misheard trigger matches, stored encrypted",
+                !rt.IsError && rg.Text.Contains("Contact: Mahim") && !rn.IsError && saved?.SoFar.Contains("Sent a reminder") == true && matched?.Id == saved?.Id && sealedOnDisk,
+                $"get: {FirstLines(rg.Text, 3)} | so far: {saved?.SoFar.Replace('\n', ' ')} | misheard match: {matched?.Name} | file has no plain text: {sealedOnDisk}");
 
             var wl = await Tool("windows", """{"action":"list"}""");
             Add("windows: list shows the practice window", wl.Text.Contains("Claudive TestPad") && !wl.Text.Contains("\"Claudive\" [Claudive]"), FirstLines(wl.Text, 4));
@@ -774,12 +1274,64 @@ public static partial class SelfTest
     /// with the mouse like a user and never asks for the next step. Claudive must notice the
     /// progress and give the next steps on its own. The Paint window is closed at the end.
     /// </summary>
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetWindowDisplayAffinity(nint hWnd, out uint affinity);
+
+    /// <summary>
+    /// The real webcam, for a few seconds: does it start, how big and how fast are its frames, and
+    /// is the picture not black. Only numbers are written (camera-check.json); no picture is kept.
+    /// </summary>
+    public static async Task<int> RunCameraCheckAsync(string outDir)
+    {
+        Directory.CreateDirectory(outDir);
+        var report = new JsonObject();
+        var cams = await WinCamera.ListAsync();
+        report["cameras"] = new JsonArray(cams.Select(c => (JsonNode)c.Name).ToArray());
+        var cam = new WinCamera();
+        int frames = 0;
+        cam.FrameArrived += () => Interlocked.Increment(ref frames);
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            await cam.StartAsync(null, CancellationToken.None);
+            report["startMs"] = clock.ElapsedMilliseconds;
+            while (cam.Latest == null && clock.ElapsedMilliseconds < 8000) await Task.Delay(20);
+            report["firstFrameMs"] = clock.ElapsedMilliseconds;
+            int before = frames;
+            var window = Stopwatch.StartNew();
+            await Task.Delay(3000);
+            report["framesPerSecond"] = Math.Round((frames - before) / window.Elapsed.TotalSeconds, 1);
+            if (cam.Latest is { } f)
+            {
+                double sum = 0, sq = 0;
+                int n = 0;
+                for (int i = 0; i < f.Bgra.Length; i += 4 * 97)
+                {
+                    double l = 0.114 * f.Bgra[i] + 0.587 * f.Bgra[i + 1] + 0.299 * f.Bgra[i + 2];
+                    sum += l; sq += l * l; n++;
+                }
+                double mean = sum / n;
+                report["size"] = $"{f.Width}x{f.Height}";
+                report["meanBrightness"] = Math.Round(mean, 1);
+                report["brightnessSpread"] = Math.Round(Math.Sqrt(Math.Max(0, sq / n - mean * mean)), 1);
+                var jpeg = Claudive.Core.Camera.CameraHub.ToJpeg(f, 768, mirror: false);
+                report["jpegKB"] = jpeg.Length / 1024;
+            }
+            report["outcome"] = cam.Latest != null ? "frames received" : "no frames";
+        }
+        catch (Claudive.Core.Camera.CameraException ex) { report["outcome"] = "could not start: " + ex.Message; }
+        finally { await cam.StopAsync(); }
+        report["stoppedLatestIsNull"] = cam.Latest == null;
+        File.WriteAllText(Path.Combine(outDir, "camera-check.json"), report.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        return (string?)report["outcome"] == "frames received" ? 0 : 1;
+    }
+
     public static async Task<int> RunTeachLiveAsync(string outDir)
     {
         Directory.CreateDirectory(outDir);
         Environment.SetEnvironmentVariable("CLAUDIVE_DATA_DIR", Path.Combine(outDir, "data"));
         var settings = new AppSettings { VoiceMode = "off", ConfirmTimeoutSeconds = 5, WorkMode = "teach", ShowToasts = true };
-        var host = new AppHost(settings, withTray: false, withHooks: true);
+        var host = new AppHost(settings, withTray: false, withHooks: true, new TestCardCamera());
         var clock = Stopwatch.StartNew();
         var lines = new List<string>();
         void Note(string line) { lock (lines) lines.Add($"{clock.Elapsed.TotalSeconds,6:0.0}s  {line}"); }
@@ -905,7 +1457,7 @@ public static partial class SelfTest
         var settings = new AppSettings { VoiceMode = "off", ConfirmTimeoutSeconds = 5 };
         if (model != null) settings.Model = model;
         if (refresh) settings.FollowUpSeconds = 5;
-        var host = new AppHost(settings, withTray: false, withHooks: true);
+        var host = new AppHost(settings, withTray: false, withHooks: true, new TestCardCamera());
         var clock = Stopwatch.StartNew();
         var lines = new List<string>();
         void Note(string line) { lock (lines) lines.Add($"{clock.Elapsed.TotalSeconds,6:0.0}s  {line}"); }

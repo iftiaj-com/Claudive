@@ -43,6 +43,20 @@ public partial class App : Application
             return;
         }
 
+        i = Array.IndexOf(args, "--camtest");
+        if (i >= 0 && i + 1 < args.Length)
+        {
+            int code;
+            try { code = await SelfTest.RunCameraCheckAsync(args[i + 1]); }
+            catch (Exception ex)
+            {
+                File.WriteAllText(Path.Combine(args[i + 1], "livetest-crash.txt"), ex.ToString());
+                code = 99;
+            }
+            Shutdown(code);
+            return;
+        }
+
         i = Array.IndexOf(args, "--teachtest");
         if (i >= 0 && i + 1 < args.Length)
         {
@@ -64,6 +78,7 @@ public partial class App : Application
             int code;
             int mi = Array.IndexOf(args, "--model");
             try { code = await SelfTest.RunLiveAsync(args[i + 1], a >= 0 && a + 1 < args.Length ? args[a + 1] : "What is on my screen? Answer in one sentence.",
+                timeoutSeconds: Array.IndexOf(args, "--timeout") is int ti and >= 0 && ti + 1 < args.Length && int.TryParse(args[ti + 1], out int tsec) ? tsec : 240,
                 model: mi >= 0 && mi + 1 < args.Length ? args[mi + 1] : null, cold: Array.IndexOf(args, "--cold") >= 0, refresh: Array.IndexOf(args, "--refresh") >= 0,
                 first: Array.IndexOf(args, "--first") is int fi and >= 0 && fi + 1 < args.Length ? args[fi + 1] : null); }
             catch (Exception ex)

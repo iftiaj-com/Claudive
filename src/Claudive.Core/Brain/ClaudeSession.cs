@@ -123,16 +123,17 @@ public sealed class ClaudeSession : IDisposable
     }
 
     /// <summary>Sends a user turn. A screenshot, when given, rides along as an image block.</summary>
-    public Task SendUserAsync(string text, byte[]? jpeg)
+    public Task SendUserAsync(string text, byte[]? jpeg, byte[]? camera = null)
     {
-        TimingTrace.Write("request sent to claude" + (jpeg != null ? $" with a {jpeg.Length / 1024} KB screenshot" : ""));
+        TimingTrace.Write("request sent to claude" + (jpeg != null ? $" with a {jpeg.Length / 1024} KB screenshot" : "") + (camera != null ? $" and a {camera.Length / 1024} KB camera picture" : ""));
         var content = new JsonArray { new JsonObject { ["type"] = "text", ["text"] = text } };
-        if (jpeg != null)
+        foreach (var img in new[] { jpeg, camera })
         {
+            if (img == null) continue;
             content.Add(new JsonObject
             {
                 ["type"] = "image",
-                ["source"] = new JsonObject { ["type"] = "base64", ["media_type"] = "image/jpeg", ["data"] = Convert.ToBase64String(jpeg) },
+                ["source"] = new JsonObject { ["type"] = "base64", ["media_type"] = "image/jpeg", ["data"] = Convert.ToBase64String(img) },
             });
         }
         return WriteLineAsync(new JsonObject

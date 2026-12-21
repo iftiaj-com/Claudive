@@ -14,7 +14,7 @@ namespace Claudive.App;
 /// short note on the left, its control on the right. Nothing changes until Save is pressed.
 /// Everything here is also in settings.json.
 /// </summary>
-public sealed class SettingsWindow : Window
+public sealed partial class SettingsWindow : Window
 {
     private readonly AppSettings _s;
     private readonly List<Action> _apply = [];
@@ -30,9 +30,14 @@ public sealed class SettingsWindow : Window
     private static readonly Brush RowLine = Frozen(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF));
     private static readonly Brush SideBrush = Frozen(Color.FromRgb(0x1A, 0x19, 0x18));
 
-    public SettingsWindow(AppSettings settings, string speechEngine)
+    private readonly ClaudeAccountLink? _account;
+
+    public SettingsWindow(AppSettings settings, string speechEngine, ClaudeAccountLink? account = null, PersonalLink? personal = null, UsageLink? usage = null)
     {
+        _usage = usage;
         _s = settings;
+        _account = account;
+        _personal = personal;
         Title = "Claudive settings";
         Width = 860;
         Height = 640;
@@ -46,7 +51,8 @@ public sealed class SettingsWindow : Window
         UseLayoutRounding = true;
 
         BuildVoice(speechEngine);
-        BuildClaude();
+        BuildCamera();
+        BuildBrain();
         BuildToasts();
         BuildSafety();
         BuildPersonalization();
@@ -113,52 +119,203 @@ public sealed class SettingsWindow : Window
         Microphone();
         TextRow("Wake phrases", "Start a request with one of these. Separate them with commas.", string.Join(", ", _s.WakePhrases),
             v => _s.WakePhrases = v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(), wide: true);
-        TextRow("Push-to-talk key", "Hold it while you speak. Other apps don't see this key while push-to-talk is on.", _s.PushToTalkKey,
-            v => { KeyParser.ParseKey(v); _s.PushToTalkKey = v; }, width: 150);
-        TextRow("Hotkey to open or stop", "For example Ctrl+Alt+Space.", _s.Hotkey, v => { KeyParser.ParseChord(v); _s.Hotkey = v; }, width: 150);
+        int awake = Array.IndexOf(AppSettings.AwakeChoices, _s.AwakeMinutes);
+        if (awake < 0) awake = Array.IndexOf(AppSettings.AwakeChoices, 2);
+        Choice("Stay awake for", "After a wake phrase, keep listening without it for this long. Each request starts the time again. Say \u201Cgo to sleep\u201D to stop sooner.",
+            AppSettings.AwakeChoices.Select(m => m == 1 ? "1 minute" : $"{m} minutes").ToList(), awake, i => _s.AwakeMinutes = AppSettings.AwakeChoices[i], 150);
+        KeyRow("Push-to-talk key", "Hold it while you speak, when the mic is set to Push to talk. Shift starts after a short hold, so typing capitals never opens the mic.",
+            _s.PushToTalkKey, v => _s.PushToTalkKey = v, AppSettings.DefaultPushToTalk);
+        KeyRow("Hotkey to open or stop", "Opens the bar, or stops Claude while it works.", _s.Hotkey, v => _s.Hotkey = v, AppSettings.DefaultHotkey);
+        _page.Children.Add(Note("Click a box and press the keys. Keys held together count as one shortcut. Click \u201Cand\u201D or \u201Cor\u201D to swap them. \u201C+ Or\u201D adds another key that does the same thing.", new Thickness(4, 8, 0, 0)));
 
         Group("Speech");
-        Switch("Read replies aloud", "Claude's replies are spoken with the Windows voice.", _s.SpeakReplies, v => _s.SpeakReplies = v);
+        Switch("Read replies aloud", "Claude's replies are spoken with the Windows voice. Speak over it, or say \u201Cstop\u201D, to cut it short.", _s.SpeakReplies, v => _s.SpeakReplies = v);
+        ReplyVoice();
         Switch("Show words while I speak", "Live text in the bar. Needs a local speech model.", _s.LiveText, v => _s.LiveText = v);
         TextRow("Speech model folder", $"In use now: {speechEngine}. Leave it empty to use the models folder in the data folder.",
             _s.SpeechModelDir ?? "", v => _s.SpeechModelDir = v.Length == 0 ? null : v, wide: true);
     }
 
-    private void BuildClaude()
+    private void BuildBrain()
     {
-        Page("Claude", "\uE8BD");
+        Page("Brain", "\uE8BD");
+        Group("Claude account");
+        AccountRow();
+
         Group("Model");
-        TextRow("Model", "Any name the claude program accepts, such as claude-sonnet-5-5 or claude-opus-5-5.", _s.Model, v =>
-        {
-            if (v.Trim().Length == 0) throw new FormatException("Give a model name.");
-            _s.Model = v.Trim();
-        }, width: 220);
+        ModelRow();
         Choice("Effort", "Low answers fastest and uses the least of your plan.", [.. AppSettings.Efforts],
             Math.Max(0, Array.IndexOf(AppSettings.Efforts.ToArray(), _s.Effort)), i => _s.Effort = AppSettings.Efforts.ElementAt(i), 150);
         NumberRow("New conversation after", "Seconds of quiet before the next request starts fresh.", _s.FollowUpSeconds, v => _s.FollowUpSeconds = v, "s");
 
         Group("Speed");
-        Switch("Send a screenshot with each request", "Saves Claude a step at the start of each task.", _s.AttachScreenToCommand, v => _s.AttachScreenToCommand = v);
-        Switch("Open apps at once", "A plain \"open Notepad\" is done right away, with no Claude step.", _s.QuickOpen, v => _s.QuickOpen = v);
-        Segments("Screenshot size", "What Claude sees of your screen. Large shows small text better.",
-            AppSettings.ScreenshotSizes.Select(z => (z.Name, (string?)z.Note)).ToList(), AppSettings.ScreenshotSizeIndex(_s.ScreenshotMaxEdge),
-            i => _s.ScreenshotMaxEdge = AppSettings.ScreenshotSizes[i].Edge);
-        NumberRow("Cursor glide time", "How long the pointer takes to move. 0 jumps at once.", _s.CursorMoveMs, v => _s.CursorMoveMs = v, "ms");
+        Segments("Action speed", "How fast Claude moves the pointer and types, and how sharp its screenshots are.",
+            AppSettings.ActionSpeeds.Select(p => (p.Name, (string?)p.Note)).ToList(),
+            Math.Max(0, Array.FindIndex(AppSettings.ActionSpeeds, p => p.Id == _s.Speed.Id)),
+            i => _s.SetActionSpeed(AppSettings.ActionSpeeds[i].Id));
+
+        UsageGroup();
+        CustomInstructions();
 
         Group("Teach mode");
         Switch("Follow along", "Watch my progress and give the next step when this one is mostly done.", _s.TeachFollowAlong, v => _s.TeachFollowAlong = v);
+
+        TasksGroup();
     }
+
+    /// <summary>The models offered by name. Any other name the claude program accepts goes in "Other".</summary>
+    private static readonly (string Id, string Label)[] Models =
+        [("claude-sonnet-5-5", "Sonnet 5.5 (recommended)"), ("claude-opus-5-5", "Opus 5.5"), ("claude-haiku-5-5", "Haiku 5.5")];
+
+    private void ModelRow()
+    {
+        var box = new ComboBox { Width = 220 };
+        foreach (var m in Models) box.Items.Add(m.Label);
+        box.Items.Add("Other\u2026");
+        int known = Array.FindIndex(Models, m => m.Id.Equals(_s.Model, StringComparison.OrdinalIgnoreCase));
+        var other = new TextBox { Width = 220, Text = known < 0 ? _s.Model : "", Margin = new Thickness(0, 8, 0, 0) };
+        System.Windows.Automation.AutomationProperties.SetName(box, "Model");
+        System.Windows.Automation.AutomationProperties.SetName(other, "Other model name");
+        box.SelectionChanged += (_, _) => other.Visibility = box.SelectedIndex == Models.Length ? Visibility.Visible : Visibility.Collapsed;
+        box.SelectedIndex = known < 0 ? Models.Length : known;
+        other.Visibility = known < 0 ? Visibility.Visible : Visibility.Collapsed;
+        var both = new StackPanel();
+        both.Children.Add(box);
+        both.Children.Add(other);
+        Row("Model", "Sonnet is quick and sharp. Opus thinks deeper but is slower. Haiku is the quickest.", both);
+        _apply.Add(() =>
+        {
+            if (box.SelectedIndex < Models.Length) { _s.Model = Models[Math.Max(0, box.SelectedIndex)].Id; return; }
+            string name = other.Text.Trim();
+            if (name.Length == 0) throw new FormatException("Model: give a model name, or pick one from the list.");
+            _s.Model = name;
+        });
+    }
+
+    /// <summary>
+    /// Who Claudive is signed in as, with Sign in, Sign out and Switch account. These act at once,
+    /// not on Save. The sign-in is Claudive's own, so it never touches Claude Code's.
+    /// </summary>
+    private void AccountRow()
+    {
+        var dot = new System.Windows.Shapes.Ellipse { Width = 10, Height = 10, Margin = new Thickness(0, 5, 10, 0), VerticalAlignment = VerticalAlignment.Top };
+        var state = new TextBlock { FontSize = 13.5 };
+        var detail = Note("");
+        var words = new StackPanel();
+        words.Children.Add(state);
+        words.Children.Add(detail);
+        var left = new StackPanel { Orientation = Orientation.Horizontal };
+        left.Children.Add(dot);
+        left.Children.Add(words);
+
+        var signIn = new Button { Content = "Sign in", MinWidth = 96, Style = (Style)Resources["Theme.Primary"] };
+        var switchAcc = new Button { Content = "Switch account", MinWidth = 120, Margin = new Thickness(0, 0, 8, 0) };
+        var signOut = new Button { Content = "Sign out", MinWidth = 96 };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        buttons.Children.Add(switchAcc);
+        buttons.Children.Add(signOut);
+        buttons.Children.Add(signIn);
+
+        // Signing out asks once, inside the row.
+        var ask = new TextBlock { Text = "Sign out of Claude? Claudive stops working until you sign in again.", TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
+        var no = new Button { Content = "Cancel", MinWidth = 88, Margin = new Thickness(0, 0, 8, 0) };
+        var yes = new Button { Content = "Sign out", MinWidth = 96, Style = (Style)Resources["Theme.Primary"] };
+        var askButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        askButtons.Children.Add(no);
+        askButtons.Children.Add(yes);
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.Children.Add(left);
+        Grid.SetColumn(buttons, 1);
+        grid.Children.Add(buttons);
+        grid.Children.Add(ask);
+        Grid.SetColumn(askButtons, 1);
+        grid.Children.Add(askButtons);
+        AddRow(grid);
+        AccountView = grid;
+
+        bool asking = false, busy = false, switching = false;
+        void Show()
+        {
+            var a = _account?.Current();
+            bool waiting = _account?.Waiting() == true;
+            left.Visibility = buttons.Visibility = asking ? Visibility.Collapsed : Visibility.Visible;
+            ask.Visibility = askButtons.Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
+            if (_account == null || a == null || busy)
+            {
+                dot.Fill = Theme.Brush("Muted");
+                state.Text = busy ? "Signing out\u2026" : "Checking\u2026";
+                detail.Text = "";
+                signIn.Visibility = switchAcc.Visibility = signOut.Visibility = Visibility.Collapsed;
+                return;
+            }
+            if (a.LoggedIn)
+            {
+                dot.Fill = Frozen(Color.FromRgb(0x4C, 0xC2, 0x7A));
+                state.Text = "Connected";
+                detail.Text = string.Join(" \u00B7 ", new[] { a.Plan, a.Email }.Where(x => !string.IsNullOrEmpty(x)));
+                if (detail.Text.Length == 0) detail.Text = "Signed in to Claude.";
+                signIn.Visibility = Visibility.Collapsed;
+                switchAcc.Visibility = signOut.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                dot.Fill = waiting ? Theme.Brush("Accent") : Theme.Brush("Muted");
+                state.Text = waiting ? "Waiting for you to sign in\u2026" : "Not connected";
+                detail.Text = waiting ? "Finish in your browser. Claudive connects by itself." : "Sign in with your Claude account. This sign-in is used by Claudive only.";
+                signIn.Content = waiting ? "Open sign-in again" : "Sign in";
+                signIn.Visibility = Visibility.Visible;
+                switchAcc.Visibility = signOut.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        async Task DoSignOut()
+        {
+            busy = true; asking = false; Show();
+            try { await _account!.SignOut(); }
+            finally { busy = false; }
+            if (switching) { switching = false; _account!.SignIn(); }
+            Show();
+        }
+        signIn.Click += (_, _) => { _account?.SignIn(); Show(); };
+        signOut.Click += (_, _) => { switching = false; asking = true; ask.Text = "Sign out of Claude? Claudive stops working until you sign in again."; yes.Content = "Sign out"; Show(); };
+        switchAcc.Click += (_, _) => { switching = true; asking = true; ask.Text = "Switch to another Claude account? Claudive signs out, then opens the sign-in."; yes.Content = "Switch"; Show(); };
+        no.Click += (_, _) => { asking = false; switching = false; Show(); };
+        yes.Click += async (_, _) => await DoSignOut();
+        if (_account != null)
+        {
+            void Changed() => Dispatcher.BeginInvoke(Show);
+            _account.Changed += Changed;
+            Closed += (_, _) => _account.Changed -= Changed;
+        }
+        Show();
+    }
+
+    /// <summary>The account row (for the self-test's pictures).</summary>
+    internal FrameworkElement? AccountView { get; private set; }
 
     private void BuildToasts()
     {
-        Page("Toasts", "\uEA8F");
+        Page("Captions", "\uEA8F");
         Group(null);
-        Switch("Show toasts", "Claude's short replies appear near the bottom of the screen. They're always kept in the bar too.", _s.ShowToasts, v => _s.ShowToasts = v);
+        Switch("Show captions", "Claude's short replies appear on screen. They're always kept in the bar too.", _s.ShowToasts, v => _s.ShowToasts = v);
 
-        Group("How long a toast stays");
+        Group("Look");
+        Segments("Where they show", "Next to Claude's work puts the caption by the spot it last clicked or drew on.",
+            [("Bottom of the screen", null), ("Next to Claude's work", null)], _s.CaptionPlace == "near" ? 1 : 0, i => _s.CaptionPlace = i == 1 ? "near" : "bottom");
+        Segments("Text size", "Or say \u201Cmake the captions bigger\u201D.",
+            AppSettings.CaptionSizes.Select(x => (x.Name, (string?)null)).ToList(), Math.Max(0, Array.FindIndex(AppSettings.CaptionSizes, x => x.Id == _s.CaptionSize)),
+            i => _s.CaptionSize = AppSettings.CaptionSizes[i].Id);
+        Segments("Text color", "Or say \u201Cmake the captions yellow\u201D.",
+            AppSettings.CaptionColors.Select(x => (x.Name, (string?)null)).ToList(), Math.Max(0, Array.FindIndex(AppSettings.CaptionColors, x => x.Id == _s.CaptionColor)),
+            i => _s.CaptionColor = AppSettings.CaptionColors[i].Id);
+
+        Group("How long a caption stays");
         var modes = new (string Key, string Name, string Note, double Value, double Default, bool UntilNext, Action<double> Set)[]
         {
-            ("do", "Do", "Claude works for you. Toasts are short, like “Opened WhatsApp.”", _s.ToastDo, 1, false, v => _s.ToastDo = v),
+            ("do", "Do", "Claude works for you. Captions are short, like “Opened WhatsApp.”", _s.ToastDo, 1, false, v => _s.ToastDo = v),
             ("teach", "Teach", "Claude shows you each step. Give yourself time to read it.", _s.ToastTeach, 5, true, v => _s.ToastTeach = v),
             ("ask", "Ask", "Claude answers questions about your screen.", _s.ToastAsk, 3, true, v => _s.ToastAsk = v),
         };
@@ -172,7 +329,7 @@ public sealed class SettingsWindow : Window
 
             double[] steps = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5];
             var options = steps.Select(x => (Value: x, Label: Secs(x) + (x == m.Default ? "  (default)" : ""))).ToList();
-            if (m.UntilNext) options.Add((AppSettings.UntilNextToast, "Until the next toast"));
+            if (m.UntilNext) options.Add((AppSettings.UntilNextToast, "Until the next caption"));
             var box = new ComboBox { Width = 210, VerticalAlignment = VerticalAlignment.Center };
             foreach (var o in options) box.Items.Add(o.Label);
             box.SelectedIndex = Math.Max(0, options.FindIndex(o => o.Value == m.Value));
@@ -196,7 +353,7 @@ public sealed class SettingsWindow : Window
         stack.Children.Add(tabBar);
         stack.Children.Add(body);
         AddRow(stack);
-        _page.Children.Add(Note("A toast stays while the mouse rests on it. Close one early with its × button, or say “close the message”.", new Thickness(4, 10, 0, 0)));
+        _page.Children.Add(Note("A caption stays while the mouse rests on it. Close one early with its × button, or say “close the message”.", new Thickness(4, 10, 0, 0)));
     }
 
     private void BuildSafety()
@@ -205,18 +362,37 @@ public sealed class SettingsWindow : Window
         Group("Asking first");
         Switch("Ask before risky steps", "Send, delete, buy and install wait for your yes.", _s.ConfirmRiskyActions, v => _s.ConfirmRiskyActions = v);
         NumberRow("Time to answer", "No answer in this time counts as no.", _s.ConfirmTimeoutSeconds, v => _s.ConfirmTimeoutSeconds = v, "s");
+
+        Group("Before sending");
+        var countdownRows = new List<UIElement>();
+        void ShowCountdownRows(bool on) { foreach (var r in countdownRows) r.Visibility = on ? Visibility.Visible : Visibility.Collapsed; }
+        Segments("Messages and emails", "Ask me shows the question and waits for your yes. Count down shows the message and sends it after a few seconds, unless you stop it.",
+            [("Ask me", null), ("Count down", null)], _s.BeforeSending == "countdown" ? 1 : 0,
+            i => _s.BeforeSending = i == 1 ? "countdown" : "ask", i => ShowCountdownRows(i == 1));
+        int secs = Math.Max(0, Array.IndexOf(AppSettings.CountdownChoices, _s.CountdownSeconds));
+        Segments("Countdown", "Press Esc, click Cancel or say \u201Cstop\u201D to stop it.",
+            AppSettings.CountdownChoices.Select(n => ($"{n} s", (string?)null)).ToList(), secs, i => _s.CountdownSeconds = AppSettings.CountdownChoices[i]);
+        countdownRows.Add(_card.Children[^1]);
+        Switch("Always ask before deleting", "Deleting and removing still wait for your yes, even with the countdown on.", _s.AlwaysAskDelete, v => _s.AlwaysAskDelete = v);
+        countdownRows.Add(_card.Children[^1]);
+        ShowCountdownRows(_s.BeforeSending == "countdown");
+        _page.Children.Add(Note("Buying, paying and installing always ask, whatever is chosen here.", new Thickness(4, 8, 0, 0)));
+
+        Group("When I take over");
         Switch("Pause when I use the mouse or keyboard", "Claude stops acting the moment you take over.", _s.PauseOnUserInput, v => _s.PauseOnUserInput = v);
+        Segments("After a pause", $"\u201CResume when I stop\u201D carries on once the mouse and keyboard rest for {AppSettings.ResumeIdleSeconds} seconds.",
+            [("Wait for \u201Ccontinue\u201D", null), ("Resume when I stop", null)], _s.AfterTakeover == "idle" ? 1 : 0,
+            i => _s.AfterTakeover = i == 1 ? "idle" : "say");
 
         Group("Privacy and limits");
-        TextRow("Blocked apps", "Painted over in screenshots and never clicked or typed into. Separate them with commas.", string.Join(", ", _s.BlockedApps),
-            v => _s.BlockedApps = v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(), wide: true);
-        Switch("Hide Claudive from screenshots", "Claudive's own windows don't show in captures or screen sharing.", _s.HideFromCapture, v => _s.HideFromCapture = v);
-        NumberRow("Daily token budget", "Claudive pauses when today's use reaches this. 0 for no limit.", (int)Math.Min(int.MaxValue, _s.DailyTokenBudget), v => _s.DailyTokenBudget = v, "tokens");
+        BlockedAppsRow();
+        LogGroup();
     }
 
     private void BuildPersonalization()
     {
         Page("Personalization", "\uE77B");
+        AboutYou();
         Group("Orb");
         var tiles = new List<(RadioButton Tile, Image Pic, Avatar Who)>();
         string style = _s.AvatarStyle;
@@ -261,6 +437,23 @@ public sealed class SettingsWindow : Window
         Group(null);
         Switch("Start as the floating orb", "The small orb in place of the full bar.", _s.Compact, v => _s.Compact = v);
         Switch("Orange line while Claude works", "A thin line round the screen while Claude has control.", _s.ShowScreenEdge, v => _s.ShowScreenEdge = v);
+        Switch("Glow around Claude's pointer", "A ring follows the pointer while Claude works, so you can see where it is.", _s.PointerGlow, v => _s.PointerGlow = v);
+        Switch("Show Claudive in screen recordings and screenshots",
+            "The bar, orb, captions, drawings, pointer glow, messages and camera window show in your recordings, screenshots and screen sharing. Off: they stay out of them. Claude's own screenshots leave them out either way.",
+            !_s.HideFromCapture, v => _s.HideFromCapture = !v);
+
+        Group("Usage on the bar");
+        Switch("Show tokens used", "Today's token count on the bar, such as \u201C12.4k tokens today\u201D.", _s.ShowTokenUsage, v => _s.ShowTokenUsage = v);
+        Switch("Show plan %", "How much of your plan's 5-hour window is used, such as \u201Cplan 42%\u201D. Settings > Brain > Usage shows both windows either way.", _s.ShowPlanPercent, v => _s.ShowPlanPercent = v);
+
+        Group("Drawings");
+        Segments("Color", "Used when Claude does not pick one.",
+            AppSettings.DrawColors.Select(x => (x.Name, (string?)null)).ToList(), Math.Max(0, Array.FindIndex(AppSettings.DrawColors, x => x.Id == _s.DrawColor)),
+            i => _s.DrawColor = AppSettings.DrawColors[i].Id);
+        Choice("How long they stay", "When Claude does not say.",
+            AppSettings.DrawChoices.Select(x => x == 0 ? "Until I clear them" : $"{x} seconds" + (x == 10 ? "  (default)" : "")).ToList(),
+            Math.Max(0, Array.IndexOf(AppSettings.DrawChoices, _s.DrawSeconds)), i => _s.DrawSeconds = AppSettings.DrawChoices[i], 210);
+        _page.Children.Add(Note("Each drawing has an × to remove it. Say \u201Cclear the drawings\u201D to remove them all.", new Thickness(4, 10, 0, 0)));
     }
 
     // ================================================================= building blocks
@@ -381,6 +574,13 @@ public sealed class SettingsWindow : Window
         });
     }
 
+    private void KeyRow(string title, string note, string value, Action<string> set, string defaultValue)
+    {
+        var box = new KeyBindingBox(title, value, defaultValue);
+        Row(title, note, box, wide: true);
+        _apply.Add(() => set(box.Value));
+    }
+
     private void NumberRow(string title, string? note, int value, Action<int> set, string unit)
     {
         var box = new TextBox { Text = value.ToString(CultureInfo.InvariantCulture), Width = 96, TextAlignment = TextAlignment.Right };
@@ -486,7 +686,7 @@ public sealed class SettingsWindow : Window
             0 => "No microphone was found.",
             1 => "One was found. Others show here when plugged in; reopen Settings to see them.",
             _ => $"{mics.Count} were found. A Bluetooth headset can take a second to start.",
-        }, box);
+        }, MicMeter(box));
         _apply.Add(() =>
         {
             string pick = box.SelectedItem as string ?? def;
@@ -494,6 +694,83 @@ public sealed class SettingsWindow : Window
             else if (pick.EndsWith(" (not plugged in)")) { } // keep the saved one
             else _s.Microphone = pick;
         });
+    }
+
+    private Claudive.Core.Voice.MicCapture? _meterMic;
+    private Border? _meterFill;
+    private TextBlock? _meterText;
+    private float _meterPeak;
+    private Claudive.Core.Voice.Speaker? _tester;
+
+    /// <summary>A live level bar under the microphone choice, so the user can see the mic hears them.</summary>
+    private FrameworkElement MicMeter(ComboBox box)
+    {
+        _meterFill = new Border { Height = 6, Width = 0, CornerRadius = new CornerRadius(3), Background = Frozen(Color.FromRgb(0x4C, 0xC2, 0x7A)), HorizontalAlignment = HorizontalAlignment.Left };
+        var bar = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+        bar.Children.Add(new Border { Height = 6, Width = 280, CornerRadius = new CornerRadius(3), Background = Theme.Brush("Muted"), Opacity = 0.25, HorizontalAlignment = HorizontalAlignment.Left });
+        bar.Children.Add(_meterFill);
+        _meterText = new TextBlock { FontSize = 11.5, Foreground = Theme.Brush("Muted"), Margin = new Thickness(0, 4, 0, 0), Text = "Speak to test it." };
+        System.Windows.Automation.AutomationProperties.SetName(bar, "Microphone level");
+        var panel = new StackPanel();
+        panel.Children.Add(box);
+        panel.Children.Add(bar);
+        panel.Children.Add(_meterText);
+
+        void Open()
+        {
+            _meterMic?.Dispose();
+            _meterMic = null;
+            string pick = box.SelectedItem as string ?? "";
+            var mic = new Claudive.Core.Voice.MicCapture { DeviceName = pick == "Windows default" || pick.EndsWith(" (not plugged in)") ? null : pick };
+            mic.Frame += f =>
+            {
+                float level = Math.Min(1f, Claudive.Core.Voice.EnergyVad.Rms(f) * 12f);
+                Dispatcher.BeginInvoke(() => ShowLevel(level));
+            };
+            try { mic.Start(); _meterMic = mic; _meterText.Text = "Speak to test it."; }
+            catch (Exception ex) { mic.Dispose(); _meterText.Text = "The microphone could not be opened: " + ex.Message; }
+        }
+        Loaded += (_, _) => Open();
+        box.SelectionChanged += (_, _) => { if (IsLoaded) Open(); };
+        Closed += (_, _) => { _meterMic?.Dispose(); _meterMic = null; _tester?.Dispose(); };
+        return panel;
+    }
+
+    private void ShowLevel(float level)
+    {
+        if (_meterFill == null || _meterText == null) return;
+        _meterFill.Width = 280 * Math.Clamp(level, 0, 1);
+        _meterPeak = Math.Max(level, _meterPeak * 0.97f);
+        if (_meterPeak > 0.12f) _meterText.Text = "It hears you.";
+    }
+
+    /// <summary>The Windows voice for replies and its speed, with a Test button.</summary>
+    private void ReplyVoice()
+    {
+        const string def = "Windows default";
+        var voices = Claudive.Core.Voice.Speaker.InstalledVoices();
+        var box = new ComboBox { Width = 210 };
+        box.Items.Add(def);
+        foreach (var v in voices) box.Items.Add(v);
+        box.SelectedIndex = _s.SpeakVoice is { } sv && voices.Contains(sv) ? box.Items.IndexOf(sv) : 0;
+        System.Windows.Automation.AutomationProperties.SetName(box, "Reply voice");
+        var test = new Button { Content = "Test", MinWidth = 70, Margin = new Thickness(8, 0, 0, 0) };
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(box);
+        row.Children.Add(test);
+        Row("Reply voice", voices.Count == 0 ? "No Windows voices were found." : "The voices installed in Windows.", row);
+        int speed = Math.Max(0, Array.FindIndex(AppSettings.SpeakSpeeds, x => x.Id == _s.SpeakSpeed));
+        int picked = speed;
+        Segments("Reading speed", null, AppSettings.SpeakSpeeds.Select(x => (x.Name, (string?)null)).ToList(), speed,
+            i => _s.SpeakSpeed = AppSettings.SpeakSpeeds[i].Id, i => picked = i);
+        test.Click += (_, _) =>
+        {
+            _tester ??= new Claudive.Core.Voice.Speaker();
+            _tester.VoiceName = box.SelectedItem as string is { } n && n != def ? n : null;
+            _tester.Rate = AppSettings.SpeakSpeeds[picked].Rate;
+            _tester.Speak("Hi, I'm Claude. This is how your replies will sound.");
+        };
+        _apply.Add(() => _s.SpeakVoice = box.SelectedItem as string is { } n && n != def ? n : null);
     }
 
     private static string Secs(double x) => x.ToString("0.#", CultureInfo.InvariantCulture) + (x == 1 ? " second" : " seconds");
@@ -510,6 +787,7 @@ public sealed class SettingsWindow : Window
         try
         {
             foreach (var apply in _apply) apply();
+            if (_personal != null) _personal.Personal.Save(_personal.PersonalPath);
             _s.Save();
             // Load() clamps odd values, so the form's limits and the file's limits are the same.
             DialogResult = true;

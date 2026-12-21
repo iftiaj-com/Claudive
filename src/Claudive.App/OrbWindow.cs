@@ -380,7 +380,7 @@ public sealed class OrbWindow : Window
         if (_state is AgentState.Thinking or AgentState.Acting or AgentState.Confirming or AgentState.Paused)
             menu.Items.Add(Item("Stop", () => StopRequested?.Invoke()));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Item($"Push to talk (hold {_settings.PushToTalkKey})", () => VoiceModeChosen?.Invoke("push"), _settings.VoiceMode == "push"));
+        menu.Items.Add(Item($"Push to talk (hold {Keys.Short(_settings.PushToTalkKey)})", () => VoiceModeChosen?.Invoke("push"), _settings.VoiceMode == "push"));
         menu.Items.Add(Item("Wake word (say “Hey Claude”)", () => VoiceModeChosen?.Invoke("wake"), _settings.VoiceMode == "wake"));
         menu.Items.Add(Item("Continuous (open mic)", () => VoiceModeChosen?.Invoke("continuous"), _settings.VoiceMode == "continuous"));
         menu.Items.Add(Item("Voice off", () => VoiceModeChosen?.Invoke("off"), _settings.VoiceMode == "off"));
