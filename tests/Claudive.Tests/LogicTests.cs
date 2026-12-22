@@ -349,13 +349,13 @@ public class SettingsTests
         Assert.Equal("wake", s.VoiceMode);          // the mic is on by default, acting only after the wake word
         Assert.True(s.Compact);                       // starts as the orb
         Assert.Equal("low", s.Effort);
-        Assert.Equal("claude-sonnet-5-5", s.Model);   // an older file without a model gets the default
+        Assert.Equal("claude-sonnet-5-6", s.Model);   // an older file without a model gets the default
         Assert.False(s.ShowScreenEdge);
         Assert.Equal("deliberate", s.ActionSpeed);  // the old Large screenshot size becomes the Deliberate speed
         Assert.Equal(1600, s.ScreenshotMaxEdge);
 
         File.WriteAllText(file, "{ this is not json");
-        Assert.Equal("claude-sonnet-5-5", AppSettings.Load(file).Model);
+        Assert.Equal("claude-sonnet-5-6", AppSettings.Load(file).Model);
         File.Delete(file);
     }
 }

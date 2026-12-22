@@ -152,9 +152,9 @@ public class LocalVoiceCommandTests
         r.Route(heard, mode, busy, confirm);
 
     [Theory]
-    [InlineData("Use Opus.", "model:claude-opus-5-5")]
+    [InlineData("Use Opus.", "model:claude-opus-5-6")]
     [InlineData("Switch to Haiku please", "model:claude-haiku-5-5")]
-    [InlineData("Use on it.", "model:claude-sonnet-5-5")]
+    [InlineData("Use on it.", "model:claude-sonnet-5-6")]
     [InlineData("Effort high.", "effort:high")]
     [InlineData("Set effort to extra high", "effort:xhigh")]
     [InlineData("Minimize Claudive.", "shrink")]
@@ -185,7 +185,7 @@ public class LocalVoiceCommandTests
         Assert.Equal(VoiceActionKind.None, Route(r, "Use Opus.", "wake").Kind);
         var a = Route(r, "Hey Claude, use Opus.", "wake");
         Assert.Equal(VoiceActionKind.AppCommand, a.Kind);
-        Assert.Equal("model:claude-opus-5-5", a.Text);
+        Assert.Equal("model:claude-opus-5-6", a.Text);
     }
 
     [Fact]

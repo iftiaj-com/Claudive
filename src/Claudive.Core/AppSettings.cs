@@ -81,7 +81,9 @@ public sealed class AppSettings
     /// <summary>do | teach | ask</summary>
     public string WorkMode { get; set; } = "do";
     /// <summary>The model name handed to the claude program with --model.</summary>
-    public string Model { get; set; } = "claude-sonnet-5-5";
+    public string Model { get; set; } = "claude-sonnet-5-6";
+    /// <summary>1 once a saved Opus or Sonnet 5.5 was moved to 5.6, and the old default speed, Balanced, to Fast. Later choices stay.</summary>
+    public int ModelsVersion { get; set; }
     /// <summary>How long the model thinks before it answers: low, medium, high, xhigh or max. Handed over with --effort.</summary>
     public string Effort { get; set; } = "low";
 
@@ -89,8 +91,8 @@ public sealed class AppSettings
     public static IReadOnlyList<(string Id, string Label, string Note)> KnownModels { get; } =
     [
         ("claude-haiku-5-5", "Haiku 5.5", "Quickest and lightest on your plan. Fine for simple steps."),
-        ("claude-sonnet-5-5", "Sonnet 5.5", "The default. A good balance of speed and skill."),
-        ("claude-opus-5-5", "Opus 5.5", "Strongest of the three and the heaviest on your plan."),
+        ("claude-sonnet-5-6", "Sonnet 5.6", "The default. A good balance of speed and skill."),
+        ("claude-opus-5-6", "Opus 5.6", "Strongest of the three and the heaviest on your plan."),
     ];
 
     public static IReadOnlyList<string> Efforts { get; } = ["low", "medium", "high", "xhigh", "max"];
@@ -115,24 +117,27 @@ public sealed class AppSettings
     public static readonly SpeedProfile[] ActionSpeeds =
     [
         new("deliberate", "Deliberate", "Easy to watch", 350, 20, 1600, 250, 1800),
-        new("balanced", "Balanced", "Recommended", 160, 6, 1280, 140, 1200),
-        new("fast", "Fast", "Quickest", 60, 2, 960, 80, 900),
+        new("balanced", "Balanced", "Easier to follow", 160, 6, 1280, 140, 1200),
+        new("fast", "Fast", "Recommended", 60, 2, 960, 80, 900),
     ];
+
+    /// <summary>The Action speed for a new install. With Sonnet 5.6 it was the quickest combo in the speed benchmark.</summary>
+    public const string DefaultSpeed = "fast";
 
     /// <summary>The Action speed in use.</summary>
     [JsonIgnore]
-    public SpeedProfile Speed => ActionSpeeds.FirstOrDefault(p => p.Id == ActionSpeed) ?? ActionSpeeds[1];
+    public SpeedProfile Speed => ActionSpeeds.FirstOrDefault(p => p.Id == ActionSpeed) ?? ActionSpeeds.First(p => p.Id == DefaultSpeed);
 
     /// <summary>Picks an Action speed and applies what it sets.</summary>
     public void SetActionSpeed(string id)
     {
-        ActionSpeed = ActionSpeeds.Any(p => p.Id == id) ? id : "balanced";
+        ActionSpeed = ActionSpeeds.Any(p => p.Id == id) ? id : DefaultSpeed;
         ScreenshotMaxEdge = Speed.ShotEdge;
         CursorMoveMs = Speed.CursorMs;
     }
 
     /// <summary>Longest edge of the screenshots, in pixels. Set by the Action speed.</summary>
-    public int ScreenshotMaxEdge { get; set; } = 1280;
+    public int ScreenshotMaxEdge { get; set; } = 960;
 
     /// <summary>The three screenshot sizes offered in Settings: longest edge in pixels.</summary>
     public static readonly (string Name, string Note, int Edge)[] ScreenshotSizes =
@@ -158,7 +163,7 @@ public sealed class AppSettings
     public bool AvatarFloat { get; set; }
     public int JpegQuality { get; set; } = 75;
     public int MaxElements { get; set; } = 60;
-    public int CursorMoveMs { get; set; } = 160;
+    public int CursorMoveMs { get; set; } = 60;
 
     // Safety
     public bool ConfirmRiskyActions { get; set; } = true;
@@ -330,13 +335,18 @@ public sealed class AppSettings
     public void Save(string? path = null)
     {
         path ??= AppPaths.SettingsFile;
+        ModelsVersion = 1; // what is saved from here on is the user's own choice
         File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOpts));
     }
 
     private AppSettings Normalize()
     {
         WorkMode = OneOf(WorkMode, "do", "do", "teach", "ask");
-        Model = string.IsNullOrWhiteSpace(Model) ? "claude-sonnet-5-5" : Model.Trim();
+        Model = string.IsNullOrWhiteSpace(Model) ? "claude-sonnet-5-6" : Model.Trim();
+        if (ModelsVersion < 1)
+        {
+            Model = Model switch { "claude-sonnet-5-5" => "claude-sonnet-5-6", "claude-opus-5-5" => "claude-opus-5-6", _ => Model };
+        }
         Effort = OneOf(Effort, "low", [.. Efforts]);
         VoiceMode = OneOf(VoiceMode, "wake", "off", "push", "wake", "continuous");
         SttEngine = OneOf(SttEngine, "auto", "auto", "sherpa", "windows");
@@ -344,6 +354,11 @@ public sealed class AppSettings
         // Before Action speed, the screenshot size was its own choice: the nearest speed takes its place.
         if (ActionSpeed is null) ActionSpeed = ScreenshotSizeIndex(ScreenshotMaxEdge) switch { 0 => "fast", 2 => "deliberate", _ => "balanced" };
         SetActionSpeed(ActionSpeed.Trim().ToLowerInvariant());
+        if (ModelsVersion < 1)
+        {
+            if (ActionSpeed == "balanced") SetActionSpeed(DefaultSpeed);
+            ModelsVersion = 1;
+        }
         AfterTakeover = OneOf(AfterTakeover, "say", "say", "idle");
         BeforeSending = OneOf(BeforeSending, "ask", "ask", "countdown");
         CountdownSeconds = Math.Clamp(CountdownSeconds, CountdownChoices[0], CountdownChoices[^1]);

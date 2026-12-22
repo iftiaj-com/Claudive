@@ -17,13 +17,17 @@ public class BrainPhaseTests
     }
 
     [Fact]
-    public void ActionSpeedDefaultsToBalancedAndSetsTheRest()
+    public void ActionSpeedDefaultsToFastAndSetsTheRest()
     {
         var s = Load("{}");
-        Assert.Equal("balanced", s.ActionSpeed);
+        Assert.Equal("fast", s.ActionSpeed);
+        Assert.Equal("fast", new AppSettings().Speed.Id);
+        Assert.Equal(960, s.ScreenshotMaxEdge);
+        Assert.Equal(60, s.CursorMoveMs);
+
+        s.SetActionSpeed("balanced");
         Assert.Equal(1280, s.ScreenshotMaxEdge);
         Assert.Equal(160, s.CursorMoveMs);
-
         s.SetActionSpeed("fast");
         Assert.Equal(960, s.ScreenshotMaxEdge);
         Assert.Equal(60, s.CursorMoveMs);
@@ -31,12 +35,12 @@ public class BrainPhaseTests
         Assert.Equal(1600, s.ScreenshotMaxEdge);
         Assert.Equal(350, s.CursorMoveMs);
         s.SetActionSpeed("warp");
-        Assert.Equal("balanced", s.ActionSpeed);
+        Assert.Equal("fast", s.ActionSpeed);
     }
 
     [Theory]
     [InlineData(960, "fast")]
-    [InlineData(1280, "balanced")]
+    [InlineData(1280, "fast")] // Balanced was the old default, so it moves to the new one
     [InlineData(1600, "deliberate")]
     public void OldScreenshotSizeBecomesTheNearestSpeed(int edge, string speed)
     {

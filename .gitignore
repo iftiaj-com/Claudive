@@ -15,3 +15,6 @@ TestResults/
 # Installer build output
 installer/stage/
 installer/output/
+
+# Speed benchmark: scripts, results and reports stay on this PC
+/benchmarks/
