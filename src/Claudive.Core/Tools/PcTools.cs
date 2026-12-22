@@ -153,7 +153,7 @@ public sealed class PcTools(
                 "dx":{"type":"integer"},"dy":{"type":"integer"},"text":{"type":"string"},"keys":{"type":"string"},"ms":{"type":"integer"}
               }}},
               "look_after":{"type":"boolean","description":"Return a screenshot afterwards. Default true."},
-              "done":{"type":"string","description":"Only for the last step of a task whose outcome is certain once the steps run (typing, key presses, opening an app). Your short closing words to the user. If every step goes through, they are shown and the task ends at once, with no further turn. Leave it out when you need to see the result first."}
+              "done":{"type":"string","description":"Only for the last step of a task whose outcome is certain once the steps run (typing, key presses, opening an app, or the one listed control the user asked you to click). Your short closing words to the user. If every step goes through, they are shown and the task ends at once, with no further turn. Leave it out when you need to see the result first."}
             }}
             """), (a, ct) => WithFinish(a, ct, ActAsync)));
 
@@ -169,7 +169,7 @@ public sealed class PcTools(
               "then":{"type":"array","maxItems":25,"description":"Optional type, key and wait steps to run in the new window.","items":{"type":"object","required":["do"],"properties":{
                 "do":{"type":"string","enum":["type","key","wait"]},"text":{"type":"string"},"keys":{"type":"string"},"ms":{"type":"integer"}
               }}},
-              "done":{"type":"string","description":"Only for the last step of a task whose outcome is certain once the steps run (typing, key presses, opening an app). Your short closing words to the user. If every step goes through, they are shown and the task ends at once, with no further turn. Leave it out when you need to see the result first."}
+              "done":{"type":"string","description":"Only for the last step of a task whose outcome is certain once the steps run (typing, key presses, opening an app, or the one listed control the user asked you to click). Your short closing words to the user. If every step goes through, they are shown and the task ends at once, with no further turn. Leave it out when you need to see the result first."}
             }}
             """), (a, ct) => WithFinish(a, ct, OpenAsync)));
 

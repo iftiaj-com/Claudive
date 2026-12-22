@@ -29,7 +29,7 @@ public static class TimingTrace
                 case "stream_event":
                     var e = n?["event"];
                     string et = (string?)e?["type"] ?? "";
-                    if (et == "message_start") Write("model: message started");
+                    if (et == "message_start") Write($"model: message started ({(string?)e?["message"]?["model"]})");
                     else if (et == "content_block_start") Write("model: " + ((string?)e?["content_block"]?["type"] ?? "?") + " block" + (e?["content_block"]?["name"] is { } tn ? " " + tn : ""));
                     else if (et == "message_delta") Write("model: message done (" + ((string?)e?["delta"]?["stop_reason"] ?? "") + ", out " + e?["usage"]?["output_tokens"] + " tokens)");
                     break;

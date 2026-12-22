@@ -82,11 +82,11 @@ after the answer. The orb or the bar is shown at the next start, as left.
 
 ### Model and effort
 
-The gear menu picks the model and the effort. The default is Sonnet 5.5 at
+The gear menu picks the model and the effort. The default is Sonnet 5.6 at
 low effort.
 
-- **Model**: Haiku 5.5 is the quickest and lightest on your plan. Sonnet 5.5
-  is the balance. Opus 5.5 is the strongest and the heaviest on your plan.
+- **Model**: Haiku 5.5 is the quickest and lightest on your plan. Sonnet 5.6
+  is the balance. Opus 5.6 is the strongest and the heaviest on your plan.
   Any other name the claude program accepts can be typed in Settings.
 - **Effort**: how long the model thinks before each step: low, medium, high,
   xhigh or max. Low is the fastest and uses the least of your plan. Higher
@@ -473,9 +473,9 @@ The page that was called "Claude" is now **Brain**.
   **Switch account** and **Sign out** buttons. Sign out asks once, inside the
   row. When not connected: **Sign in**, then "Waiting for you to sign in" until
   the browser sign-in is done. These act at once, not on Save.
-- **Model:** Sonnet 5.5 (recommended), Opus 5.5, Haiku 5.5, or Other for any
+- **Model:** Sonnet 5.6 (recommended), Opus 5.6, Haiku 5.5, or Other for any
   name the `claude` program accepts.
-- **Action speed:** Deliberate, Balanced (the default) or Fast. It sets the
+- **Action speed:** Deliberate, Balanced or Fast (the default). It sets the
   pointer speed, the typing pace, the screenshot size (1600, 1280 or 960 px on
   the longest edge) and how long Claudive waits for the screen to settle. It
   replaces the old Screenshot size and Cursor glide time settings; a saved

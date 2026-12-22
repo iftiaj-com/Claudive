@@ -165,7 +165,7 @@ public sealed partial class SettingsWindow : Window
 
     /// <summary>The models offered by name. Any other name the claude program accepts goes in "Other".</summary>
     private static readonly (string Id, string Label)[] Models =
-        [("claude-sonnet-5-5", "Sonnet 5.5 (recommended)"), ("claude-opus-5-5", "Opus 5.5"), ("claude-haiku-5-5", "Haiku 5.5")];
+        [("claude-sonnet-5-6", "Sonnet 5.6 (recommended)"), ("claude-opus-5-6", "Opus 5.6"), ("claude-haiku-5-5", "Haiku 5.5")];
 
     private void ModelRow()
     {

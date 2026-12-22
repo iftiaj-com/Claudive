@@ -8,7 +8,7 @@ public enum VoiceActionKind
     None, Command, Stop, ConfirmYes, ConfirmNo, Resume, WakeOnly,
     /// <summary>"Go to sleep": the wake window closes.</summary>
     Sleep,
-    /// <summary>A command for Claudive itself, handled on this PC. Text is its key, such as "shrink" or "model:claude-opus-5-5".</summary>
+    /// <summary>A command for Claudive itself, handled on this PC. Text is its key, such as "shrink" or "model:claude-opus-5-6".</summary>
     AppCommand,
     DictationStart, DictationEnd,
     /// <summary>Text to type into the app that has the keyboard.</summary>
@@ -155,8 +155,8 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
             "orb mode", "small mode", "hide the bar", "collapse", "collapse the bar", "shrink the bar", "minimize the bar", "make claudive small");
         Add("expand", "expand", "expand claudive", "open the bar", "show the bar", "full bar", "expand the bar", "open claudive", "show claudive", "open claude dive", "show claude dive", "make claudive bigger");
         // The names, and the ways the speech model was heard to spell them ("use Sonnet" came out as "use on it").
-        foreach (var (name, id) in new[] { ("sonnet", "claude-sonnet-5-5"), ("sonnets", "claude-sonnet-5-5"), ("sonic", "claude-sonnet-5-5"), ("on it", "claude-sonnet-5-5"),
-                                           ("opus", "claude-opus-5-5"), ("opis", "claude-opus-5-5"),
+        foreach (var (name, id) in new[] { ("sonnet", "claude-sonnet-5-6"), ("sonnets", "claude-sonnet-5-6"), ("sonic", "claude-sonnet-5-6"), ("on it", "claude-sonnet-5-6"),
+                                           ("opus", "claude-opus-5-6"), ("opis", "claude-opus-5-6"),
                                            ("haiku", "claude-haiku-5-5"), ("hi ku", "claude-haiku-5-5"), ("high coo", "claude-haiku-5-5") })
             Add("model:" + id, "use " + name, "switch to " + name, "change to " + name, "model " + name, name + " model", "use the " + name + " model");
         foreach (var (word, effort) in new[] { ("low", "low"), ("medium", "medium"), ("high", "high"), ("extra high", "xhigh"), ("x high", "xhigh"), ("xhigh", "xhigh"), ("max", "max"), ("maximum", "max") })

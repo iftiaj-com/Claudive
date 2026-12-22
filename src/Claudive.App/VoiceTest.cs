@@ -364,7 +364,7 @@ public static class VoiceTest
 
             // ---- spoken commands for Claudive itself, and dictation
             voice.StartForTest("continuous");
-            foreach (var (said, key) in new[] { ("Use Opus.", "model:claude-opus-5-5"), ("Use Sonnet.", "model:claude-sonnet-5-5"), ("Effort high.", "effort:high"),
+            foreach (var (said, key) in new[] { ("Use Opus.", "model:claude-opus-5-6"), ("Use Sonnet.", "model:claude-sonnet-5-6"), ("Effort high.", "effort:high"),
                                                  ("Minimize Claudive.", "shrink"), ("Expand.", "expand"), ("New session.", "newsession") })
             {
                 int c0 = CommandCount(), h0, a0;

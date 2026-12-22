@@ -71,6 +71,30 @@ public partial class App : Application
             return;
         }
 
+        string? After(string name) => Array.IndexOf(args, name) is int k and >= 0 && k + 1 < args.Length ? args[k + 1] : null;
+        if (After("--benchpad") is { } padFile)
+        {
+            ShutdownMode = ShutdownMode.OnLastWindowClose;
+            new BenchPadWindow(padFile, After("--scene") ?? "click", int.Parse(After("--seed") ?? "1")).Show();
+            return;
+        }
+        if (After("--bench") is { } benchDir)
+        {
+            int code;
+            try
+            {
+                code = await Benchmark.RunAsync(benchDir, After("--model") ?? new AppSettings().Model, After("--speed") ?? "balanced", After("--effort") ?? "low",
+                    int.Parse(After("--seed") ?? "1"), After("--tasks")?.Split(',') ?? Benchmark.AllTasks, int.Parse(After("--timeout") ?? "60"));
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(Path.Combine(benchDir, "bench-crash.txt"), ex.ToString());
+                code = 99;
+            }
+            Shutdown(code);
+            return;
+        }
+
         i = Array.IndexOf(args, "--livetest");
         if (i >= 0 && i + 1 < args.Length)
         {
