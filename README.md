@@ -391,6 +391,20 @@ $env:CLAUDIVE_REAL_CLI = "1"; dotnet test tests/Claudive.Tests --filter RealCli
   browser", "close the tab", "new tab", "go back", "refresh", "scroll down",
   "zoom in", "minimize everything", "show the desktop". A name that matches no
   open window, and anything longer, goes to Claude.
+- With several windows of the same app open, the one in front is meant.
+- "Click Save", "press the Green button" or "tap Settings" presses the control
+  of that name in the window in front, with no Claude step. It works in Do mode
+  and only for one clear match. Claude takes over when there is no match, when
+  two controls share the name, and for names whose meaning depends on the
+  screen, such as OK, Yes, Next, Continue, Remove or Share. Send, Delete, Buy
+  and Install must be said as they are and still ask first. "Press Enter" and
+  "press Ctrl S" are keys, so they go to Claude.
+- Buttons, links, menu items, tick boxes, choices and tabs are told to press
+  themselves through Windows UI Automation, for Claude's clicks as well. The
+  pointer stays where it is and a ring shows what was pressed. At the
+  Deliberate speed the pointer still moves there, so it can be followed. The
+  mouse is used when a control does not support this, and for right clicks,
+  double clicks and clicks with Ctrl or Shift.
 - App names are matched to the Start menu with room for mishearing:
   "whasapp" opens WhatsApp, "claud" or "cloud" opens Claude, "anti-gravit"
   opens Antigravity, "browser" opens the default browser. Claude's open tool

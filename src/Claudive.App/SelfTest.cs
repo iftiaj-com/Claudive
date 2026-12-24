@@ -147,6 +147,7 @@ public static partial class SelfTest
 
             // ---- hands
             var r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{press.Id}}"}]}""");
+            await WaitFor(() => Count() == 1, 1000);
             Add("act: click by control id", !r.IsError && Count() == 1, $"count={Count()} {FirstLines(r.Text, 1)}");
             Add("act: returns a fresh screenshot", r.Image is { Length: > 5000 });
 
@@ -255,7 +256,77 @@ public static partial class SelfTest
             Add("safety: a risky button asks first, and no means no", r.IsError && confirmsAsked.Any(q => q.Contains("Delete all")) && (bool?)State()?["deleted"] == false, FirstLines(r.Text, 2));
             confirmAnswer = true;
             r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{delete.Id}}"}],"look_after":false}""");
+            await WaitFor(() => (bool?)State()?["deleted"] == true, 1000); // a direct press returns before the app has handled it
             Add("safety: after yes, the risky click goes through", !r.IsError && (bool?)State()?["deleted"] == true, FirstLines(r.Text, 1));
+
+            // ---- pressing by name, with no Claude step and no mouse
+            {
+                var tools = host.Orchestrator.Tools;
+                var wm = host.Orchestrator.Windows;
+                Task<string?> Press(string words) => tools.RunQuickAsync(Claudive.Core.Agent.QuickCommands.Parse(words)!, CancellationToken.None);
+                (int X, int Y) Pointer() => new Claudive.Core.Input.InputDriver().CursorPosition();
+                int At(string key) => (int?)State()?[key] ?? -1;
+
+                var from = Pointer();
+                int count0 = Count();
+                var clock = Stopwatch.StartNew();
+                string? s1 = await Press("Click the Press me button.");
+                long tookMs = clock.ElapsedMilliseconds;
+                await WaitFor(() => Count() == count0 + 1, 1000);
+                Add("press by name: one clear match is pressed here, and the pointer stays where it was", s1 == "Pressed Press me." && Count() == count0 + 1 && Pointer() == from,
+                    $"\"{s1}\" in {tookMs} ms, count {count0}->{Count()}, pointer {from}->{Pointer()}");
+
+                int many0 = Count();
+                for (int i = 0; i < 25; i++) await Press("click press me");
+                await WaitFor(() => Count() >= many0 + 25, 1500);
+                await Task.Delay(200);
+                Add("press by name: 25 presses in a row, none lost and none doubled", Count() == many0 + 25, $"{Count() - many0} of 25");
+
+                string? s2 = await Press("tap Loud"), s3 = await Press("click big text");
+                await WaitFor(() => (bool?)State()?["loud"] == true && (bool?)State()?["big"] == true, 1000);
+                Add("press by name: a tick box and a choice", s2 != null && s3 != null && (bool?)State()?["loud"] == true && (bool?)State()?["big"] == true, $"{s2} {s3}");
+
+                string? ok = await Press("press OK"), copy = await Press("click Copy"), missing = await Press("click Banana");
+                await Task.Delay(200);
+                Add("press by name: OK, two of the same name, and no match are left to Claude", ok == null && copy == null && missing == null && At("ok") == 0 && At("copied") == 0,
+                    $"ok={At("ok")} copied={At("copied")} replies: {ok ?? "-"}, {copy ?? "-"}, {missing ?? "-"}");
+
+                clock.Restart();
+                string? s4 = await Press("click pop up");
+                tookMs = clock.ElapsedMilliseconds;
+                await WaitFor(() => At("popups") == 1, 1500);
+                bool shown = await WaitFor(() => wm.List().Any(x => x.Title == "Claudive TestPad pop-up"), 1500);
+                await WaitFor(() => !wm.List().Any(x => x.Title == "Claudive TestPad pop-up"), 4000);
+                await Task.Delay(300);
+                Add("press by name: a pop-up that holds the press does not hold Claudive, and it is pressed once", s4 == "Pressed Pop up." && tookMs < 1600 && shown && At("popups") == 1,
+                    $"\"{s4}\" in {tookMs} ms, pop-ups {At("popups")}");
+                await Tool("windows", """{"action":"focus","window":"Claudive TestPad"}""");
+
+                confirmAnswer = false;
+                int asked0; lock (confirmsAsked) asked0 = confirmsAsked.Count;
+                string? s5 = await Press("click delete all");
+                int asked1; lock (confirmsAsked) asked1 = confirmsAsked.Count;
+                confirmAnswer = true;
+                Add("press by name: a risky name asks first, and no means no", asked1 == asked0 + 1 && s5 == "Okay, I didn't press Delete all.", $"asked {asked1 - asked0}: \"{s5}\"");
+
+                // Two windows of the same app: "close" means the one in front, not the one last switched to by voice.
+                string secondState = Path.Combine(outDir, "second-state.json");
+                using var second = Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { ArgumentList = { "--testpad", secondState }, UseShellExecute = false })!;
+                try
+                {
+                    await WaitFor(() => wm.List().Any(x => x.Pid == second.Id), 15000);
+                    wm.Focus(wm.List().First(x => x.Pid == pad.Id && x.Title == "Claudive TestPad").Handle);
+                    await WaitFor(() => wm.Foreground().Pid == pad.Id, 2000);
+                    await tools.RunQuickAsync(Claudive.Core.Agent.QuickCommands.Parse("switch to testpad")!, CancellationToken.None);
+                    wm.Focus(wm.List().First(x => x.Pid == second.Id).Handle);
+                    bool front = await WaitFor(() => wm.Foreground().Pid == second.Id, 2000);
+                    string? closed = await tools.RunQuickAsync(Claudive.Core.Agent.QuickCommands.Parse("close testpad")!, CancellationToken.None);
+                    bool gone = await WaitFor(() => second.HasExited, 3000);
+                    Add("close: with two windows of one app, the one in front is closed", front && gone && !pad.HasExited, $"in front={front}, second closed={gone}, first open={!pad.HasExited}: {closed}");
+                }
+                finally { try { second.Kill(); } catch { } }
+                await Tool("windows", """{"action":"focus","window":"Claudive TestPad"}""");
+            }
 
             // ---- watching the screen: what changed, waiting on the PC, and watching in the background
             r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{note.Id}}"}]}""");
@@ -307,9 +378,10 @@ public static partial class SelfTest
             r = await Tool("act", $$"""{"steps":[{"do":"click","x":{{barImage.X}},"y":{{barImage.Y}}}],"look_after":false}""");
             Add("safety: Claudive will not click its own bar", r.IsError && r.Text.Contains("own window"), FirstLines(r.Text, 1));
 
+            int countBeforeTeach = Count();
             settings.WorkMode = "teach";
             r = await Tool("act", $$"""{"steps":[{"do":"click","el":"{{press.Id}}"}],"look_after":false}""");
-            Add("teach mode: acting is off", r.IsError && Count() == 2, FirstLines(r.Text, 1));
+            Add("teach mode: acting is off", r.IsError && Count() == countBeforeTeach, FirstLines(r.Text, 1));
 
             // ---- overlay
             var ann = await Tool("annotate", $$"""{"shapes":[{"type":"circle","el":"{{press.Id}}","text":"Click here"},{"type":"arrow","from":[{{press.X + 220}},{{press.Y + 120}}],"to":[{{note.X}},{{note.Y}}],"color":"blue"},{"type":"highlight","el":"{{note.Id}}","color":"green"}],"seconds":20}""");
@@ -1226,6 +1298,28 @@ public static partial class SelfTest
                 await Task.Delay(600);
                 Add("stop: a running task halts quickly and the queued click is dropped", stopMs < 3500 && Count() == before && orc.State == AgentState.Idle && !orc.IsBusy,
                     $"stopped in {stopMs} ms, count {before}->{Count()}, state={orc.State}");
+
+                before = Count();
+                int callsBefore = orc.Usage.SessionCalls;
+                await orc.SubmitAsync("Click press me");
+                await WaitFor(() => Count() == before + 1, 1500);
+                Add("press by name: works right after a stop, from the request to the press, with no Claude call", Count() == before + 1 && orc.Usage.SessionCalls == callsBefore && Said(transcript, "claude", "Pressed Press me."),
+                    $"count {before}->{Count()}, calls {callsBefore}->{orc.Usage.SessionCalls}, last={Last(transcript)}");
+
+                // Stop while the window is still being read: one name that is there, one that would go to Claude.
+                before = Count();
+                callsBefore = orc.Usage.SessionCalls;
+                var stopReplies = new List<string>();
+                foreach (string words in new[] { "Click press me", "Click banana" })
+                {
+                    var asked = orc.SubmitAsync(words);
+                    await orc.StopAsync();
+                    await asked;
+                    stopReplies.Add(Last(transcript));
+                }
+                await Task.Delay(500);
+                Add("press by name: stop while the window is being read presses nothing and does not reach Claude", Count() == before && orc.Usage.SessionCalls == callsBefore && stopReplies.All(x => x.Contains("Stopped")),
+                    $"count {before}->{Count()}, calls {callsBefore}->{orc.Usage.SessionCalls}, replies: {string.Join(" | ", stopReplies)}");
 
                 settings.PauseOnUserInput = true;
                 before = Count();

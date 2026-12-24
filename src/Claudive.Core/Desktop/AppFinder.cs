@@ -179,7 +179,7 @@ public static class AppFinder
 
     private static string Squash(string words) => words.Replace(" ", "");
 
-    private static int Distance(string a, string b)
+    public static int Distance(string a, string b)
     {
         var d = new int[b.Length + 1];
         for (int j = 0; j <= b.Length; j++) d[j] = j;

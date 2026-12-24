@@ -1,6 +1,8 @@
 using Claudive.Core.Agent;
 using Claudive.Core.Desktop;
 using Claudive.Core.Safety;
+using Claudive.Core.Uia;
+using System.Drawing;
 using Xunit;
 
 namespace Claudive.Tests;
@@ -97,6 +99,71 @@ public class QuickCommandTests
     [InlineData("close the second tab from the left")] [InlineData("go to it")]
     [InlineData("write an email to the team about the meeting and close the window after")]
     public void Anything_else_goes_to_claude(string said) => Assert.Null(QuickCommands.Parse(said));
+}
+
+public class PressByNameTests
+{
+    private static UiElementInfo C(string role, string name, int x = 0, int y = 0, int w = 80, int h = 20) => new("", role, name, new Rectangle(x, y, w, h), false, null);
+
+    [Theory]
+    [InlineData("Click Save.", "save")] [InlineData("press the Green button", "green button")] [InlineData("Can you tap on Settings please?", "settings")]
+    [InlineData("click on the Downloads link", "downloads link")] [InlineData("Hey Claude, click page 2", "page 2")] [InlineData("click Home", "home")]
+    [InlineData("press seven", "seven")]
+    public void A_click_on_a_name(string said, string name)
+    {
+        var c = QuickCommands.Parse(said);
+        Assert.Equal(QuickKind.Press, c?.Kind);
+        Assert.Equal(name, c?.Target);
+    }
+
+    [Theory]
+    [InlineData("press Enter")] [InlineData("press control s")] [InlineData("hit escape")] [InlineData("press F5")] [InlineData("press the delete key")]
+    [InlineData("press a")] [InlineData("press page down")] [InlineData("press windows d")]
+    [InlineData("click it")] [InlineData("click here")] [InlineData("click this one")] [InlineData("click")] [InlineData("don't click save")]
+    [InlineData("right click save")] [InlineData("double click the report")]
+    public void Keys_and_pointing_words_go_to_claude(string said) => Assert.NotEqual(QuickKind.Press, QuickCommands.Parse(said)?.Kind ?? QuickKind.Close);
+
+    [Theory]
+    [InlineData("save", "Save")] [InlineData("save", "&Save")] [InlineData("save", "Save (Ctrl+S)")] [InlineData("save as", "Save As...")] [InlineData("print", "Print Ctrl+P")]
+    [InlineData("sign up free", "Sign up, free!")] [InlineData("save button", "Save")] [InlineData("start menu", "Start menu")] [InlineData("setings", "Settings")]
+    public void The_one_match_is_found(string said, string label) => Assert.Equal(label, PressByName.Pick(said, [C("Button", label), C("Button", "Zebra"), C("Edit", "Notes")])?.Name);
+
+    [Theory]
+    [InlineData("save", "Save as")] [InlineData("insert", "Invert")] [InlineData("import", "Export")] [InlineData("print", "Print all")] [InlineData("page 1", "Page 2")]
+    [InlineData("page 1", "Page 11")] [InlineData("safe", "Save")] [InlineData("banana", "Save")] [InlineData("delet", "Delete")] [InlineData("sent", "Send")] [InlineData("", "Save")]
+    public void Anything_short_of_a_clear_match_goes_to_claude(string said, string label) => Assert.Null(PressByName.Pick(said, [C("Button", label)]));
+
+    [Fact]
+    public void Two_of_the_same_name_go_to_claude() => Assert.Null(PressByName.Pick("copy", [C("Button", "Copy"), C("Button", "Copy", y: 40)]));
+
+    [Fact]
+    public void A_field_of_the_same_name_makes_it_unclear() => Assert.Null(PressByName.Pick("search", [C("Edit", "Search"), C("Button", "Search", x: 100)]));
+
+    [Fact]
+    public void The_kind_said_settles_two_of_the_same_name()
+    {
+        UiElementInfo[] both = [C("TabItem", "Home"), C("Button", "Home", y: 40)];
+        Assert.Equal("Button", PressByName.Pick("home button", both)?.Role);
+        Assert.Equal("TabItem", PressByName.Pick("home tab", both)?.Role);
+        Assert.Null(PressByName.Pick("home", both));
+    }
+
+    [Fact]
+    public void A_row_around_a_link_counts_once() =>
+        Assert.Equal("Hyperlink", PressByName.Pick("news", [C("ListItem", "News", w: 200, h: 40), C("Hyperlink", "News", x: 10, y: 10)])?.Role);
+
+    [Fact]
+    public void A_control_far_down_a_long_list_is_found() =>
+        Assert.Equal("Finish line", PressByName.Pick("finish line", [.. Enumerable.Range(0, 200).Select(i => C("Button", "Row " + i, y: i * 20)), C("Button", "Finish line", y: 5000)])?.Name);
+
+    [Theory]
+    [InlineData("Save", PressRule.Press)] [InlineData("Cancel", PressRule.Press)] [InlineData("Close", PressRule.Press)] [InlineData("Settings", PressRule.Press)]
+    [InlineData("Send", PressRule.AskFirst)] [InlineData("Delete all", PressRule.AskFirst)] [InlineData("Buy now", PressRule.AskFirst)] [InlineData("Install", PressRule.AskFirst)]
+    [InlineData("OK", PressRule.LeaveToClaude)] [InlineData("Yes", PressRule.LeaveToClaude)] [InlineData("No", PressRule.LeaveToClaude)] [InlineData("Next", PressRule.LeaveToClaude)]
+    [InlineData("Continue", PressRule.LeaveToClaude)] [InlineData("Confirm", PressRule.LeaveToClaude)] [InlineData("Don\u2019t save", PressRule.LeaveToClaude)]
+    [InlineData("Remove", PressRule.LeaveToClaude)] [InlineData("Discard changes", PressRule.LeaveToClaude)] [InlineData("Reply", PressRule.LeaveToClaude)]
+    [InlineData("Share", PressRule.LeaveToClaude)] [InlineData("Delete and continue", PressRule.LeaveToClaude)] [InlineData("Sign out", PressRule.LeaveToClaude)]
+    public void What_may_happen_to_a_name(string label, PressRule rule) => Assert.Equal(rule, PressByName.RuleFor(label));
 }
 
 public class QuickOpenNameTests

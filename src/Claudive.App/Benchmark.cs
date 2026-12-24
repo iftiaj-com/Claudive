@@ -17,7 +17,7 @@ namespace Claudive.App;
 /// </summary>
 public static class Benchmark
 {
-    public static readonly string[] AllTasks = ["read", "click", "form", "steps", "calc", "grid"];
+    public static readonly string[] AllTasks = ["read", "click", "form", "steps", "calc", "grid", "press"];
 
     private static string Request(string task, int seed)
     {
@@ -26,6 +26,7 @@ public static class Benchmark
         {
             "read" => "Look at the stock list in the Claudive Speed Test window. Which item has the lowest count? Just tell me its name.",
             "click" => "In the Claudive Speed Test window, press the Green button.",
+            "press" => "Press the Green button.", // short enough to be done on the PC, with no Claude step
             "form" => $"Fill in the guest card in the Claudive Speed Test window: name {c.Person}, city {c.City}, window seat, vegetarian meal. Then press Save card.",
             "steps" => "Do the three steps in the Claudive Speed Test window: show the code, go to the next page, type the code there and check it.",
             "calc" => $"Open Calculator, work out {Product(seed).A} times {Product(seed).B}, tell me the answer, then close Calculator.",
@@ -96,7 +97,7 @@ public static class Benchmark
                 }
                 else
                 {
-                    pad = Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { ArgumentList = { "--benchpad", stateFile, "--scene", task, "--seed", seed.ToString() }, UseShellExecute = false })!;
+                    pad = Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { ArgumentList = { "--benchpad", stateFile, "--scene", task == "press" ? "click" : task, "--seed", seed.ToString() }, UseShellExecute = false })!;
                     for (int i = 0; i < 100 && Pad(stateFile) == null; i++) await Task.Delay(100);
                     if (orc.Windows.List().FirstOrDefault(w => w.Pid == pad.Id) is { } w0) orc.Windows.Focus(w0.Handle);
                 }
