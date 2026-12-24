@@ -22,6 +22,9 @@ public sealed class InputDriver
     /// <summary>Raised with real desktop pixels each time Claudive clicks, for the overlay ripple.</summary>
     public event Action<int, int>? Clicked;
 
+    /// <summary>Shows the click mark for a control that was pressed without the mouse.</summary>
+    public void ShowPressed(int x, int y) => Clicked?.Invoke(x, y);
+
     private static readonly int InputSize = Marshal.SizeOf<Native.INPUT>();
 
     public (int X, int Y) CursorPosition()

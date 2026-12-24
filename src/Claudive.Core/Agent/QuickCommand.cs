@@ -2,13 +2,14 @@ using System.Text;
 
 namespace Claudive.Core.Agent;
 
-public enum QuickKind { Close, Minimize, Maximize, Restore, Focus, Keys, Scroll }
+public enum QuickKind { Close, Minimize, Maximize, Restore, Focus, Keys, Scroll, Press }
 
 /// <summary>
 /// A short request about what is in front, done on this PC at once without a Claude step.
 /// Target null means the window in front ("close the window", "close it"); otherwise it names
 /// an app or window ("close WhatsApp", "switch to the folder"). Keys holds a shortcut for tab and
-/// page commands; Scroll holds wheel notches (positive is down).
+/// page commands; Scroll holds wheel notches (positive is down). For Press, Target is the name of a
+/// button or link in the window in front ("click Save").
 /// </summary>
 public sealed record QuickCommand(QuickKind Kind, string? Target = null, string? Keys = null, int Scroll = 0, string Label = "");
 
@@ -35,6 +36,10 @@ public static class QuickCommands
         ("switch to", QuickKind.Focus), ("switch over to", QuickKind.Focus), ("go to", QuickKind.Focus), ("bring up", QuickKind.Focus),
         ("bring back", QuickKind.Focus), ("show me", QuickKind.Focus), ("focus on", QuickKind.Focus), ("focus", QuickKind.Focus), ("jump to", QuickKind.Focus),
     ];
+
+    // "Click" always means something on the screen. The others may also mean a key ("press Enter").
+    private static readonly (string Verb, bool OrKey)[] PressVerbs =
+        [("click on", false), ("click", false), ("tap on", false), ("tap", true), ("press on", false), ("press", true), ("hit", true), ("push", true)];
 
     private static readonly Dictionary<string, (string Keys, string Label)> Fixed = BuildFixed();
 
@@ -73,6 +78,19 @@ public static class QuickCommands
             return new QuickCommand(QuickKind.Scroll, Scroll: 5, Label: "Scrolled down.");
         if (t is "scroll up" or "scroll up a bit" or "scroll up more" or "page up" or "go up" or "move up")
             return new QuickCommand(QuickKind.Scroll, Scroll: -5, Label: "Scrolled up.");
+
+        // "Right" is also a filler word ("right, close it"), so a right click is looked for in the words as said.
+        bool otherClick = System.Text.RegularExpressions.Regex.IsMatch(request, @"\b(right|double|triple|middle)[\s-]*(click|tap|press)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        foreach (var (verb, orKey) in PressVerbs)
+        {
+            if (!t.StartsWith(verb + " ", StringComparison.Ordinal)) continue;
+            if (otherClick) return null;
+            string name = t[(verb.Length + 1)..];
+            if (name.StartsWith("the ", StringComparison.Ordinal)) name = name[4..];
+            // "Click it", "click here" need the screen and the conversation, so Claude decides.
+            if (Pointers.Contains(name) || name is "here" or "there" or "button" || (orKey && PressByName.IsKey(name))) return null;
+            return new QuickCommand(QuickKind.Press, Target: name);
+        }
 
         foreach (var (verb, kind) in WindowVerbs)
         {

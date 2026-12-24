@@ -561,11 +561,29 @@ public sealed class PcTools(
             case StepKind.Click:
             {
                 var p = point!.Value;
-                if (gate.CheckPoint(p.X, p.Y) is { } why) return why;
+                // A plain click on a listed control goes to the control itself, without the mouse.
+                nint owner = el != null && step.Button == MouseButton.Left && step.Count == 1 && step.Modifiers.Count == 0 && CanPressDirectly(el.Role) ? uia.WindowOfIds : 0;
+                if ((owner != 0 ? gate.CheckWindow(owner) : gate.CheckPoint(p.X, p.Y)) is { } why) return why;
                 if (el != null && settings.ConfirmRiskyActions && SafetyGate.IsRiskyLabel(el.Name)
                     && !UseRecentAllow(ConfirmPolicy.OfLabel(el.Name))
                     && !await AskUserAsync($"Click \"{el.Name}\"?", ct, ConfirmPolicy.OfLabel(el.Name)).ConfigureAwait(false))
                     return "the user did not allow it. Do not try another way.";
+                if (owner != 0)
+                {
+                    if (Native.GetAncestor(Native.GetForegroundWindow(), Native.GA_ROOT) != owner) { windows.Focus(owner); await Task.Delay(150, ct).ConfigureAwait(false); }
+                    if (settings.ActionSpeed == "deliberate") input.MoveTo(p.X, p.Y, ct); // so the user can follow
+                    var pressed = await uia.PressAsync(step.Element!, PressTimeoutMs, ct).ConfigureAwait(false);
+                    Claudive.Core.Brain.TimingTrace.Write($"direct press: {pressed}");
+                    if (pressed == PressResult.Changed) return $"{step.Element} changed or is turned off now, so it was not pressed. Call look again.";
+                    if (pressed != PressResult.NotSupported)
+                    {
+                        input.ShowPressed(p.X, p.Y);
+                        Native.GetWindowThreadProcessId(owner, out uint ownerPid);
+                        if (ownerPid != 0) { _typingTargetPid = (int)ownerPid; _focusMovedByKeys = false; }
+                        return null;
+                    }
+                    if (gate.CheckPoint(p.X, p.Y) is { } covered) return covered;
+                }
                 var target = windows.WindowAt(p.X, p.Y);
                 int clickedPid = target.Pid;
                 // Many apps (CapCut, Electron and Chromium-based ones) use the first click on a window
@@ -648,6 +666,12 @@ public sealed class PcTools(
                 return "unknown step.";
         }
     }
+
+    // A press that takes longer than this was handed over, but the app holds the call, as when it opened a pop-up.
+    private const int PressTimeoutMs = 600;
+
+    private static bool CanPressDirectly(string role) =>
+        role is "Button" or "SplitButton" or "Hyperlink" or "MenuItem" or "CheckBox" or "RadioButton" or "TabItem";
 
     /// <summary>Win+key, Alt+Tab, Alt+Esc and Ctrl+Esc move to another window on purpose.</summary>
     private static bool SwitchesWindow(KeyChord chord) =>
@@ -866,6 +890,7 @@ public sealed class PcTools(
     public async Task<string?> RunQuickAsync(QuickCommand cmd, CancellationToken ct)
     {
         if (!CanAct(out var refusal)) return refusal.AllText();
+        if (cmd.Kind == QuickKind.Press) return await PressNamedAsync(cmd.Target!, ct).ConfigureAwait(false);
         WindowInfo? w = PickWindow(cmd);
         if (w == null)
         {
@@ -924,13 +949,89 @@ public sealed class PcTools(
         return null;
     }
 
+    /// <summary>
+    /// "Click Save": presses the one control of that name in the window in front, with no Claude step.
+    /// Returns what to tell the user, or null when Claude should look: no match or several, a name
+    /// whose meaning depends on the screen, or a window that does not answer. Null always means that
+    /// nothing was pressed, so Claude never presses something a second time.
+    /// </summary>
+    private async Task<string?> PressNamedAsync(string said, CancellationToken ct)
+    {
+        string? ToClaude(string why) { log.Write("quick press left to Claude: " + why); return null; }
+
+        var w = windows.FrontWindow();
+        if (w == null) return ToClaude("no window in front");
+        if (gate.IsBlocked(w.Process)) return $"\"{w.Process}\" is on the blocked list, so I left it alone.";
+        if (Native.GetForegroundWindow() != w.Handle) return ToClaude("the window is not in front");
+
+        UiElementInfo? hit = null;
+        FlaUI.Core.AutomationElements.AutomationElement? element = null;
+        foreach (bool fresh in new[] { false, true })
+        {
+            var rows = await Task.Run(() => uia.ReadAll(w.Handle, w.Bounds, 1200, fresh), ct).ConfigureAwait(false);
+            if (rows == null) continue;
+            hit = PressByName.Pick(said, rows.Select(r => r.Info).ToList());
+            if (hit != null) { element = rows.First(r => ReferenceEquals(r.Info, hit)).Element; break; }
+        }
+        ct.ThrowIfCancellationRequested(); // stopped while the window was being read
+        if (hit == null || element == null) return ToClaude("not one clear match");
+
+        var rule = PressByName.RuleFor(hit.Name);
+        if (rule == PressRule.LeaveToClaude) return ToClaude("the name needs a look at the screen");
+        if (rule == PressRule.AskFirst)
+        {
+            // With the check turned off, Claude still reads the screen and asks in its own words.
+            if (!settings.ConfirmRiskyActions) return ToClaude("a risky name, and Claudive's own check is off");
+            bool ok = await AskUserAsync($"Click \"{hit.Name}\"?", ct, ConfirmPolicy.OfLabel(hit.Name), duringAct: false).ConfigureAwait(false);
+            _recentAllow = null; // this yes was for this press only
+            if (!ok) return $"Okay, I didn't press {hit.Name}.";
+        }
+
+        if (gate.CheckWindow(w.Handle) is { } refused) return refused;
+        if (Native.GetForegroundWindow() != w.Handle) return ToClaude("another window came to the front");
+        log.Write($"quick press: {hit.Role} \"{hit.Name}\" in {w.Process}");
+        input.MoveDurationMs = settings.CursorMoveMs;
+        InputActive?.Invoke(true);
+        try
+        {
+            var result = PressResult.NotSupported;
+            if (CanPressDirectly(hit.Role))
+            {
+                if (settings.ActionSpeed == "deliberate") input.MoveTo(hit.Center.X, hit.Center.Y, ct); // so the user can follow
+                ct.ThrowIfCancellationRequested();
+                result = await uia.PressAsync(hit, element, PressTimeoutMs, CancellationToken.None).ConfigureAwait(false);
+            }
+            if (result == PressResult.Changed) return ToClaude("the control changed");
+            if (result == PressResult.NotSupported)
+            {
+                // The mouse stands in, but only where this window is what lies under the pointer.
+                if (UiaReader.CenterNow(element) is not { } at || gate.CheckPoint(at.X, at.Y) != null || windows.WindowAt(at.X, at.Y).Handle != w.Handle)
+                    return ToClaude("the control is covered");
+                input.Click(at.X, at.Y, MouseButton.Left, 1, [], ct);
+            }
+            else input.ShowPressed(hit.Center.X, hit.Center.Y);
+            Claudive.Core.Brain.TimingTrace.Write($"quick press: {result}");
+            _typingTargetPid = w.Pid;
+            _focusMovedByKeys = false;
+            Activity?.Invoke($"press \"{hit.Name}\"");
+            return result == PressResult.Unsure ? $"I pressed {hit.Name}, but the app didn't confirm it. Please check." : $"Pressed {hit.Name}.";
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped while the mouse was on its way. It must not go on to Claude, which would press it after all.
+            input.ReleaseAll();
+            return $"Stopped. I didn't press {hit.Name}.";
+        }
+        finally { InputActive?.Invoke(false); }
+    }
+
     // The window the last quick command acted on: what "it" most likely means next ("minimize it" … "restore it").
     private nint _lastQuickWindow;
 
     /// <summary>
     /// The window a quick command is about. "It" is the window in front, except for restore, where
     /// it is the window last minimized here (a minimized window is never in front). A spoken name
-    /// prefers the window last acted on, when it fits the name, over others of the same kind.
+    /// means the front one of the windows that fit it. Only restore prefers the window last acted on.
     /// </summary>
     private WindowInfo? PickWindow(QuickCommand cmd)
     {
@@ -943,9 +1044,13 @@ public sealed class PcTools(
             return windows.FrontWindow();
         }
         var found = windows.FindSpoken(cmd.Target);
-        if (found != null && last != null && last.Handle != found.Handle && found.Process.Equals(last.Process, StringComparison.OrdinalIgnoreCase)
+        if (cmd.Kind == QuickKind.Restore && found != null && last != null && last.Handle != found.Handle && found.Process.Equals(last.Process, StringComparison.OrdinalIgnoreCase)
             && windows.FindSpoken(cmd.Target, onlyAmong: [last]) != null)
             return last;
+        // Of several windows of one app, the one in front is meant. The order windows are listed in can lag behind.
+        if (cmd.Kind != QuickKind.Restore && found != null && windows.FrontWindow() is { } front && front.Handle != found.Handle
+            && front.Process.Equals(found.Process, StringComparison.OrdinalIgnoreCase) && windows.FindSpoken(cmd.Target, onlyAmong: [front]) != null)
+            return front;
         return found;
     }
 

@@ -467,13 +467,29 @@ public sealed class Orchestrator : IAsyncDisposable
                 return;
             }
 
-            // "Close the window", "close WhatsApp", "new tab", "go back": done here at once on the
+            // "Close the window", "close WhatsApp", "new tab", "go back", "click Save": done here at once on the
             // window the user means, with no Claude step. A name nothing matches goes on to Claude.
             if (Settings.QuickOpen && Settings.WorkMode == "do" && QuickCommands.Parse(text) is { } quick)
             {
+                // An earlier Stop is over once the user asks for something new.
+                if (_stopCts.IsCancellationRequested) { var used = _stopCts; _stopCts = new CancellationTokenSource(); used.Dispose(); }
+                var stop = _stopCts.Token;
+                if (quick.Kind == QuickKind.Press)
+                {
+                    // "Click Save" said with Claudive's settings in front must not press Save in the app behind them.
+                    if (Windows.Foreground() is var top && Windows.IsOwnWindow(top.Handle) && top.Title != "Claudive")
+                    {
+                        Reply("That's in one of my own windows, so please click it yourself.");
+                        return;
+                    }
+                    // The controls may be being read right now, since the user stopped speaking. Use that read.
+                    if (_earlyLook is { } reading) { try { await reading.ConfigureAwait(false); } catch (Exception) { } }
+                }
                 Windows.ReturnFocusToUserApp();
                 string? said;
-                try { said = await Tools.RunQuickAsync(quick, _stopCts.Token).ConfigureAwait(false); }
+                try { said = await Tools.RunQuickAsync(quick, stop).ConfigureAwait(false); }
+                // Stopped before it was done. It must not go on to Claude, which would do it after all.
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { said = "Stopped."; }
                 catch (Exception ex) when (ex is FormatException or OperationCanceledException) { said = null; Log.Write("quick command passed to Claude: " + ex.Message); }
                 if (said != null)
                 {

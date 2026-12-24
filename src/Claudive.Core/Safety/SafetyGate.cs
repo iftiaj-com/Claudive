@@ -126,6 +126,19 @@ public sealed partial class SafetyGate(AppSettings settings, WindowManager windo
         return null;
     }
 
+    /// <summary>
+    /// Why a control of this window must not be pressed, or null when it is allowed. A direct press goes
+    /// to the control itself, whatever lies on top of it, so the window that owns it is what counts.
+    /// </summary>
+    public string? CheckWindow(nint handle)
+    {
+        if (handle == 0 || !Native.IsWindow(handle)) return "That window is closed. Call look again.";
+        if (windows.IsOwnWindow(handle)) return "That is Claudive's own window. Claudive does not operate itself.";
+        Native.GetWindowThreadProcessId(handle, out uint pid);
+        string process = WindowManager.ProcessName((int)pid);
+        return IsBlocked(process) ? $"\"{process}\" is on the blocked list. The user must handle it." : null;
+    }
+
     /// <summary>Why typing into the window in front is refused, or null when it is allowed.</summary>
     public string? CheckForeground()
     {
