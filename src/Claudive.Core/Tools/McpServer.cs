@@ -19,6 +19,9 @@ public sealed class ToolResult
     public List<JsonObject> Content { get; } = [];
     public bool IsError { get; set; }
 
+    /// <summary>True when part of what was asked was left undone, so the task must not be closed as finished.</summary>
+    public bool Unfinished { get; set; }
+
     public static ToolResult Text(string text) => new ToolResult().AddText(text);
     public static ToolResult Error(string text) => new ToolResult { IsError = true }.AddText(text);
 
@@ -149,7 +152,7 @@ public sealed class McpServer : IAsyncDisposable
                     {
                         ["protocolVersion"] = (string?)msg["params"]?["protocolVersion"] ?? "2025-06-18",
                         ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
-                        ["serverInfo"] = new JsonObject { ["name"] = "claudive-pc", ["version"] = "0.1.2" },
+                        ["serverInfo"] = new JsonObject { ["name"] = "claudive-pc", ["version"] = "0.1.4" },
                     });
                 case "ping":
                     return RpcResult(id, new JsonObject());

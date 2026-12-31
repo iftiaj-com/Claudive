@@ -117,22 +117,31 @@ Speech is turned into text on this PC. Claude never receives audio, and audio is
 never written to disk. Silence costs nothing: only finished sentences meant for
 Claude are sent.
 
-Two speech engines are supported:
+Two speech engines can be chosen in Settings > Language > Speech model:
 
-1. **Windows built-in.** Works with no download. Accuracy is modest. Short
-   commands, the wake phrase and "stop" work best.
-2. **A local sherpa-onnx model** (Moonshine, Whisper, Parakeet or SenseVoice).
-   The model folder is looked for in this order: *Speech model folder* in
-   Settings, `%LOCALAPPDATA%\Claudive\models\`, then a `models` folder
-   beside `Claudive.exe` or in one of the folders above it. Models are listed
-   at <https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models>. A model
-   is picked up at the next start. When the app folder is copied elsewhere, the
-   `models` folder has to go with it.
+1. **TinyASR** (the default, [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr),
+   Apache 2.0). It hears English, Bengali, Malay, Burmese, Hindi, Tamil,
+   Cantonese, Indonesian, Urdu, French, Italian, Portuguese and Russian. English
+   is set at first. *Detect language automatically* finds the language of each
+   sentence instead; it is off at first.
+2. **Windows built-in.** Needs no model. Accuracy is modest.
 
-   `sherpa-onnx-moonshine-base-en-int8` (English, about 275 MB unpacked) was
-   tested on a Ryzen 5 3550H without a GPU: clips of 1.4 to 6 s took 77 to
-   376 ms each, and all eight test clips were heard right. That is a small,
-   clean sample, not a measure of real microphone use.
+When the TinyASR models are missing, Windows is used, and a note says so.
+
+Models are looked for in this order: *Speech model folder* in Settings,
+`%LOCALAPPDATA%\Claudive\models\`, then a `models` folder beside `Claudive.exe` or
+in one of the folders above it. When the app folder is copied elsewhere, the
+`models` folder has to go with it. TinyASR's files go in `models\tinyasr`, as they
+come from the `models` folder of its repository (about 303 MB for all 13 languages):
+`silero_vad.onnx.gz`, `tinylid.bin.gz` (language detection), and the packs
+`en-es-it-pt`, `en-ru-uk`, `bn`, `id-ms`, `my`, `hi-mr-ur`, `ta-te-kn-ml`, `yue` and
+`fr-de` (`.tzf.gz`). A pack that is left out takes its languages with it.
+
+`native\tinyasr\tinyasr.dll` is built from TinyASR's source by
+`native\tinyasr\build.ps1`. Rust is needed only to rebuild it.
+
+"Hey Claude", stop, continue, yes and no are also understood in the other
+languages. The other quick commands below are in English.
 
 **Defaults.** Claudive starts as the small orb, with the microphone on in
 wake-word mode: it listens all the time but acts only after "Hey Claude".
@@ -388,6 +397,13 @@ $env:CLAUDIVE_REAL_CLI = "1"; dotnet test tests/Claudive.Tests --filter RealCli
   "zoom in", "minimize everything", "show the desktop". A name that matches no
   open window, and anything longer, goes to Claude.
 - With several windows of the same app open, the one in front is meant.
+- "Open Chrome" first looks for Chrome among the open windows, minimized ones
+  on the taskbar too. If it is there, that window comes to the front. If not,
+  the app is started. This holds for every app, for a request that starts
+  while you still speak, and for Claude's own open tool. "Open a new Notepad"
+  or "open another window" starts one more. A window counts only when it
+  belongs to that app, by its taskbar id or program file, not by its title
+  alone. "Close Chrome" finds the window the same way, minimized or not.
 - "Click Save", "press the Green button" or "tap Settings" presses the control
   of that name in the window in front, with no Claude step. It works in Do mode
   and only for one clear match. Claude takes over when there is no match, when
@@ -498,7 +514,7 @@ The page that was called "Claude" is now **Brain**.
 - **Start while I speak:** at each short pause (about 0.3 s), Claudive reads
   the words so far. A plain "open" for a well-known app (Notepad, Calculator,
   Settings, Chrome and the rest of the built-in list) starts at once, about
-  0.4 s before the final words are ready (voice test, Moonshine model). When
+  0.4 s before the final words are ready (voice test, with the Moonshine model used up to 0.1.3). When
   the final words ask for the same app, it is not opened twice. When they ask
   for more, Claude is told the app is already open. Guessed app names, Ask and
   Teach mode, dictation and push-to-talk wait for the final words.
@@ -538,7 +554,7 @@ single file to give to people who don't code. It needs Inno Setup 6 on the
 build PC.
 
 - The app is built self-contained, so the target PC needs no .NET.
-- The Moonshine speech model is included. No source code is shipped.
+- The TinyASR speech models are included. No source code is shipped.
 - It installs for the current user only, with no administrator prompt.
 - If Claude Code is missing, setup offers to install it from claude.ai.
 - Uninstall from Windows Settings > Apps. It offers to keep or remove the

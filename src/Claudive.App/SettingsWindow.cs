@@ -50,7 +50,8 @@ public sealed partial class SettingsWindow : Window
         Theme.Apply(this);
         UseLayoutRounding = true;
 
-        BuildVoice(speechEngine);
+        BuildVoice();
+        BuildLanguage(speechEngine);
         BuildCamera();
         BuildBrain();
         BuildToasts();
@@ -112,7 +113,7 @@ public sealed partial class SettingsWindow : Window
 
     // ================================================================= sections
 
-    private void BuildVoice(string speechEngine)
+    private void BuildVoice()
     {
         Page("Voice", "\uE720");
         Group("Input");
@@ -132,8 +133,45 @@ public sealed partial class SettingsWindow : Window
         Switch("Read replies aloud", "Claude's replies are spoken with the Windows voice. Speak over it, or say \u201Cstop\u201D, to cut it short.", _s.SpeakReplies, v => _s.SpeakReplies = v);
         ReplyVoice();
         Switch("Show words while I speak", "Live text in the bar. Needs a local speech model.", _s.LiveText, v => _s.LiveText = v);
-        TextRow("Speech model folder", $"In use now: {speechEngine}. Leave it empty to use the models folder in the data folder.",
+    }
+
+    private static readonly (string Id, string Label)[] SpeechModels =
+        [("tinyasr", "TinyASR (13 languages)"), ("windows", "Windows built-in (basic)")];
+
+    /// <summary>The model that turns speech into text, and the language it listens for.</summary>
+    private void BuildLanguage(string speechEngine)
+    {
+        Page("Language", "\uE774");
+        Group("Speech model");
+        var model = new ComboBox { Width = 240 };
+        foreach (var m in SpeechModels) model.Items.Add(m.Label);
+        model.SelectedIndex = Math.Max(0, Array.FindIndex(SpeechModels, m => m.Id == _s.SttEngine));
+        System.Windows.Automation.AutomationProperties.SetName(model, "Speech model");
+        Row("Speech model", $"Turns your voice into text on this PC. In use now: {speechEngine}.", model);
+        _apply.Add(() => _s.SttEngine = SpeechModels[Math.Max(0, model.SelectedIndex)].Id);
+        TextRow("Speech model folder", "Leave it empty to use the models that came with Claudive.",
             _s.SpeechModelDir ?? "", v => _s.SpeechModelDir = v.Length == 0 ? null : v, wide: true);
+
+        Group("Language");
+        Switch("Detect language automatically", "Finds the language of each sentence you say. Very short ones are read in the language heard last.",
+            _s.DetectLanguage, v => _s.DetectLanguage = v);
+        var languages = Claudive.Core.Voice.VoiceLanguages.All;
+        Choice("Language", "The language you speak. With detection on, this is the one it starts with.", languages.Select(l => l.Name).ToList(),
+            Math.Max(0, languages.ToList().FindIndex(l => l.Code == _s.SpeechLanguage)), i => _s.SpeechLanguage = languages[i].Code, 240);
+        var card = _card;
+        var note = Note("", new Thickness(4, 10, 0, 0));
+        _page.Children.Add(note);
+        void Show()
+        {
+            bool tiny = model.SelectedIndex == 0;
+            card.IsEnabled = tiny;
+            card.Opacity = tiny ? 1 : 0.45;
+            note.Text = tiny
+                ? "\u201CHey Claude\u201D, stop, continue, yes and no work in every language here. Other quick commands, such as \u201Copen the bar\u201D, are in English."
+                : "Choosing a language needs TinyASR. The Windows engine uses the Windows speech language.";
+        }
+        model.SelectionChanged += (_, _) => Show();
+        Show();
     }
 
     private void BuildBrain()

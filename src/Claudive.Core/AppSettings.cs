@@ -228,8 +228,12 @@ public sealed class AppSettings
     public const string DefaultPushToTalk = "Left Shift or Right Shift", DefaultHotkey = "Ctrl + Alt + Space";
     /// <summary>Bumped when the shortcut defaults change, so old defaults move to the new ones once.</summary>
     public int KeysVersion { get; set; }
-    /// <summary>auto | sherpa | windows</summary>
-    public string SttEngine { get; set; } = "auto";
+    /// <summary>tinyasr | windows. "auto" and "sherpa" (Moonshine), from older versions, become tinyasr.</summary>
+    public string SttEngine { get; set; } = "tinyasr";
+    /// <summary>The language Claudive listens in, as a <see cref="Voice.VoiceLanguages"/> code. TinyASR only.</summary>
+    public string SpeechLanguage { get; set; } = Voice.VoiceLanguages.Default;
+    /// <summary>Find the language of each phrase; <see cref="SpeechLanguage"/> is then where it starts.</summary>
+    public bool DetectLanguage { get; set; }
     public string? SpeechModelDir { get; set; }
     /// <summary>The microphone's name, as Windows lists it. Empty means the Windows default microphone.</summary>
     public string? Microphone { get; set; }
@@ -349,7 +353,8 @@ public sealed class AppSettings
         }
         Effort = OneOf(Effort, "low", [.. Efforts]);
         VoiceMode = OneOf(VoiceMode, "wake", "off", "push", "wake", "continuous");
-        SttEngine = OneOf(SttEngine, "auto", "auto", "sherpa", "windows");
+        SttEngine = OneOf(SttEngine, "tinyasr", "tinyasr", "windows");
+        SpeechLanguage = Voice.VoiceLanguages.Find(SpeechLanguage)?.Code ?? Voice.VoiceLanguages.Default;
         ScreenshotMaxEdge = Math.Clamp(ScreenshotMaxEdge, 640, 2560);
         // Before Action speed, the screenshot size was its own choice: the nearest speed takes its place.
         if (ActionSpeed is null) ActionSpeed = ScreenshotSizeIndex(ScreenshotMaxEdge) switch { 0 => "fast", 2 => "deliberate", _ => "balanced" };

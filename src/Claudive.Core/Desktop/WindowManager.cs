@@ -77,12 +77,13 @@ public sealed class WindowManager
 
     /// <summary>
     /// If a Claudive window has the keyboard, hands it back to the app the user was in.
-    /// Without this, typed text would land in Claudive's own text box.
+    /// Without this, typed text would land in Claudive's own text box. An app the user has
+    /// minimized since then stays minimized: the next open window gets the keyboard instead.
     /// </summary>
     public bool ReturnFocusToUserApp()
     {
         if (!IsOwnWindow(Native.GetForegroundWindow())) return true;
-        nint target = _lastExternal != 0 && Native.IsWindow(_lastExternal) ? _lastExternal : TopUserWindow();
+        nint target = _lastExternal != 0 && Native.IsWindow(_lastExternal) && !Native.IsIconic(_lastExternal) ? _lastExternal : TopUserWindow();
         return target != 0 && Focus(target);
     }
 
@@ -134,6 +135,10 @@ public sealed class WindowManager
     {
         var list = onlyAmong?.ToList() ?? List(); // front to back
         string s = spoken.Trim();
+        // An installed app said by its name: its own window, not another one that has the name in its title.
+        if (AppFinder.Best(s, AppFinder.KnownApps.Select(a => a.Name)) is { Score: >= 0.999 } known
+            && RunningApps.Find(list, "explorer.exe", "shell:AppsFolder\\" + AppFinder.KnownApps.First(a => a.Name == known.Name).AppId, AppFinder.KnownApps) is { } own)
+            return own;
         if (Kinds.TryGetValue(s, out var kinds))
         {
             var hit = list.FirstOrDefault(w => kinds.Any(k => k.StartsWith("title:")

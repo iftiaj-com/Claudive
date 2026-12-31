@@ -259,6 +259,72 @@ public static partial class SelfTest
             await WaitFor(() => (bool?)State()?["deleted"] == true, 1000); // a direct press returns before the app has handled it
             Add("safety: after yes, the risky click goes through", !r.IsError && (bool?)State()?["deleted"] == true, FirstLines(r.Text, 1));
 
+            // ---- opening an app that is already running shows its window, also when it is minimized
+            {
+                var tools = host.Orchestrator.Tools;
+                var wm = host.Orchestrator.Windows;
+                string exe = Environment.ProcessPath!, asJson = JsonSerializer.Serialize(exe);
+                Claudive.Core.Desktop.WindowInfo? Pad() => wm.List().FirstOrDefault(x => x.Pid == pad.Id && x.Title == "Claudive TestPad");
+                int Copies() => Process.GetProcesses().Count(p => p.ProcessName == Path.GetFileNameWithoutExtension(exe));
+                async Task<bool> Hide() { wm.Minimize(Pad()!.Handle); return await WaitFor(() => Pad() is { Minimized: true, Foreground: false }, 2000); }
+                bool Shown() => Pad() is { Minimized: false, Foreground: true };
+
+                int copies = Copies();
+                bool tucked = await Hide();
+                var o1 = await Tool("open", $$"""{"target":{{asJson}}}""");
+                await WaitFor(Shown, 1500);
+                Add("open: an app minimized on the taskbar is brought back, not started again", tucked && !o1.IsError && Shown() && Copies() == copies && o1.Text.Contains("already open"),
+                    $"minimized={tucked}, in front={Shown()}, programs {copies}->{Copies()}: {FirstLines(o1.Text, 1)}");
+
+                tucked = await Hide();
+                bool wasOpen = false;
+                string? problem = await Task.Run(() => tools.QuickOpen(exe, "TestPad", "", newWindow: false, out wasOpen));
+                await WaitFor(Shown, 1500);
+                Add("open: the same without Claude", tucked && problem == null && wasOpen && Shown() && Copies() == copies, $"minimized={tucked}, already open={wasOpen}, in front={Shown()}, programs {copies}->{Copies()} {problem}");
+
+                // Keys meant for a new window must not land in the user's open work, and the task is not reported as done.
+                string noteBefore = Note();
+                var offered = tools.FinishOffered;
+                string? finished = null;
+                tools.FinishOffered = t => finished = t;
+                try
+                {
+                    var o2 = await Tool("open", $$"""{"target":{{asJson}},"then":[{"do":"key","keys":"end"},{"do":"type","text":"stray"}],"done":"Typed it."}""");
+                    await Task.Delay(300);
+                    Add("open: steps for a new window are not run in one that was in use", !o2.IsError && o2.Text.Contains("were not run") && Note() == noteBefore && finished == null,
+                        $"note \"{noteBefore}\"->\"{Note()}\", reported done: {finished ?? "no"}: {FirstLines(o2.Text, 1)}");
+                }
+                finally { tools.FinishOffered = offered; }
+
+                // Typing in the bar hands the keyboard back afterwards. An app minimized meanwhile must not come up again.
+                await Task.Delay(800); // long enough to be noted as the app last used
+                tucked = await Hide();
+                await host.Bar.Dispatcher.InvokeAsync(() => wm.Focus(new System.Windows.Interop.WindowInteropHelper(host.Bar).Handle));
+                bool barHasKeys = await WaitFor(() => wm.IsOwnWindow(wm.Foreground().Handle), 1500);
+                wm.ReturnFocusToUserApp();
+                await Task.Delay(400);
+                Add("minimized apps stay minimized when the bar hands the keyboard back", tucked && barHasKeys && Pad() is { Minimized: true }, $"minimized={tucked}, bar had the keyboard={barHasKeys}, still minimized={Pad()?.Minimized}");
+                await Tool("open", $$"""{"target":{{asJson}}}""");
+                await WaitFor(Shown, 1500);
+
+                // Programs that run commands are not started, whatever name is used for them.
+                int Shells() => Process.GetProcesses().Count(p => p.ProcessName is "WindowsTerminal" or "wt");
+                bool terminalOpen = Shells() > 0;
+                int shells = Shells();
+                var replies = new List<string>();
+                bool refusedAll = true;
+                foreach (var name in new[] { "terminal", "windows terminal", "command prompt", "cmd", "powershell" })
+                {
+                    if (terminalOpen) break; // an open one would only be brought to the front
+                    var o3 = await Tool("open", $$"""{"target":"{{name}}"}""");
+                    refusedAll &= o3.IsError && o3.Text.Contains("runs commands");
+                    replies.Add(name + ": " + FirstLines(o3.Text, 1));
+                }
+                await Task.Delay(500);
+                Add("safety: Terminal and Command Prompt are not started under any of their names", refusedAll && Shells() == shells,
+                    terminalOpen ? "not checked, a Terminal was open already" : string.Join(" | ", replies));
+            }
+
             // ---- pressing by name, with no Claude step and no mouse
             {
                 var tools = host.Orchestrator.Tools;

@@ -229,6 +229,8 @@ public sealed class VoiceController : IDisposable
     private readonly List<float> _pushBuffer = [];
     private readonly object _lock = new();
     private ISpeechToText? _stt;
+    private string? _sttKey;                    // the settings the engine was made with
+    private readonly object _sttLock = new();   // held while the engine reads or is swapped
     private Thread? _worker;
     private volatile bool _pushDown;
     private bool _useMic = true;
@@ -280,12 +282,20 @@ public sealed class VoiceController : IDisposable
 
         try
         {
-            if (_stt == null)
+            string key = EngineKey();
+            if (_stt == null || key != _sttKey) // first use, or another model or language was chosen
             {
                 Status?.Invoke("Loading the speech engine…");
-                _stt = SpeechToTextFactory.Create(_settings, out string note);
+                string note;
+                lock (_sttLock)
+                {
+                    _stt?.Dispose();
+                    _stt = null;
+                    _stt = SpeechToTextFactory.Create(_settings, out note);
+                    _sttKey = key;
+                }
                 Status?.Invoke(note);
-                if (_stt == null) { Mode = "off"; return false; }
+                if (_stt == null) { Mode = "off"; _mic.Stop(); return false; }
             }
             if (_worker == null)
             {
@@ -306,6 +316,19 @@ public sealed class VoiceController : IDisposable
             _mic.Stop();
             Status?.Invoke("The microphone could not be opened: " + ex.Message);
             return false;
+        }
+    }
+
+    private string EngineKey() => string.Join('|', _settings.SttEngine, _settings.SpeechModelDir, _settings.SpeechLanguage, _settings.DetectLanguage);
+
+    /// <summary>Reads a clip with the engine in use. The language is the one it was heard in.</summary>
+    private string Read(float[] samples, bool live, out string language)
+    {
+        lock (_sttLock)
+        {
+            string text = (live ? _stt?.TranscribeLive(samples) : _stt?.Transcribe(samples)) ?? "";
+            language = _stt?.Language ?? VoiceLanguages.Default;
+            return text;
         }
     }
 
@@ -426,24 +449,26 @@ public sealed class VoiceController : IDisposable
             }
             catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException) { break; }
 
-            string text = "";
+            string text = "", language = VoiceLanguages.Default;
             try { SpeechEnded?.Invoke(); } catch (Exception) { }
-            try { text = VoiceRouter.CollapseRepeats(_stt?.Transcribe(clip.Samples)); }
+            try { text = VoiceRouter.CollapseRepeats(Read(clip.Samples, live: false, out language)); }
             catch (Exception ex) { Status?.Invoke("Speech could not be read: " + ex.Message); }
             finally { Capturing?.Invoke(false); }
 
             if (string.IsNullOrWhiteSpace(text)) { Partial?.Invoke(""); continue; }
+            // "Hey Claude", stop, go on, yes and no in the user's language act like the English ones.
+            string meant = LocalPhrases.ToEnglish(text, language, control: clip.DuringTalk || IsBusy() || IsPaused() || Router.Dictating, answer: IsConfirmPending());
             if (clip.DuringTalk)
             {
                 // Heard over Claudive's own voice: its own words heard back are dropped, and the user's
                 // words count only when they cut in on purpose.
-                if (BargeIn.IsEcho(text, SpokenText()) || !BargeIn.CutsIn(Router, text, IsConfirmPending())) { Partial?.Invoke(""); continue; }
+                if (BargeIn.IsEcho(text, SpokenText()) || !BargeIn.CutsIn(Router, meant, IsConfirmPending())) { Partial?.Invoke(""); continue; }
                 CutIn?.Invoke();
-                if (BargeIn.IsQuiet(text) && !IsBusy() && !IsConfirmPending() && !IsPaused()) { Heard?.Invoke(text); continue; } // just "be quiet"
+                if (BargeIn.IsQuiet(meant) && !IsBusy() && !IsConfirmPending() && !IsPaused()) { Heard?.Invoke(text); continue; } // just "be quiet"
             }
             Heard?.Invoke(text);
 
-            var action = Router.Route(text, Mode, IsBusy(), IsConfirmPending(), IsPaused());
+            var action = Router.Route(meant, Mode, IsBusy(), IsConfirmPending(), IsPaused());
             switch (action.Kind)
             {
                 case VoiceActionKind.Command: Command?.Invoke(action.Text); break;
@@ -498,7 +523,7 @@ public sealed class VoiceController : IDisposable
 
         long start = Environment.TickCount64;
         string text;
-        try { text = stt.Transcribe(samples); }
+        try { text = Read(samples, live: true, out _); }
         catch (Exception) { _nextLiveTicks = start + 5000; return; }
         long took = Environment.TickCount64 - start;
         _nextLiveTicks = start + Math.Max(LiveEveryMs, took * 3 / 2); // slower PCs refresh less often
@@ -515,7 +540,7 @@ public sealed class VoiceController : IDisposable
     private void SettlePass()
     {
         int want = _settleWanted;
-        if (want < 0 || _stt is not { SupportsLive: true } stt) return; // engines that cannot read part of a phrase wait for the final text
+        if (want < 0 || _stt is not { SupportsLive: true }) return; // engines that cannot read part of a phrase wait for the final text
         _settleWanted = -1;
         float[] samples;
         lock (_lock)
@@ -525,7 +550,7 @@ public sealed class VoiceController : IDisposable
         }
         if (samples.Length < LiveMinSamples / 2 || samples.Length > LiveMaxSamples) return;
         string text;
-        try { text = VoiceRouter.CollapseRepeats(stt.Transcribe(samples)).Trim(); }
+        try { text = VoiceRouter.CollapseRepeats(Read(samples, live: true, out _)).Trim(); }
         catch (Exception) { return; }
         bool current;
         lock (_lock) current = _vad.InSpeech && _vad.PhraseId == want;
@@ -541,6 +566,7 @@ public sealed class VoiceController : IDisposable
     public string? RequestSoFar(string partial)
     {
         if (string.IsNullOrWhiteSpace(partial) || Router.Dictating || Mode is "off" or "push") return null;
+        partial = LocalPhrases.ToEnglish(partial, _stt?.Language ?? VoiceLanguages.Default, control: false, answer: false);
         if (Router.TryStripWake(partial, out var rest)) return rest.Length > 0 ? rest : null;
         return Mode == "wake" && !Router.FollowUpOpen ? null : partial.Trim();
     }

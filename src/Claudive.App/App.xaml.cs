@@ -119,7 +119,7 @@ public partial class App : Application
         {
             int code;
             string? Opt(string name) { int k = Array.IndexOf(args, name); return k >= 0 && k + 1 < args.Length ? args[k + 1] : null; }
-            try { code = await Task.Run(() => VoiceTest.Run(args[i + 1], Opt("--engine"), Opt("--wavs"))); }
+            try { code = await Task.Run(() => VoiceTest.Run(args[i + 1], Opt("--engine"), Opt("--wavs"), Opt("--lang"))); }
             catch (Exception ex)
             {
                 File.WriteAllText(Path.Combine(args[i + 1], "voicetest-crash.txt"), ex.ToString());
