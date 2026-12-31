@@ -16,7 +16,7 @@ namespace Claudive.App;
 /// </summary>
 public static class VoiceTest
 {
-    /// <param name="engineChoice">tinyasr (default), sherpa or windows.</param>
+    /// <param name="engineChoice">tinyasr (default) or windows.</param>
     /// <param name="wavDir">Optional folder of 16 kHz mono WAV files to transcribe and time.</param>
     /// <param name="language">A language code, or "auto" to detect it. English when left out.</param>
     public static int Run(string outDir, string? engineChoice = null, string? wavDir = null, string? language = null)
@@ -33,7 +33,7 @@ public static class VoiceTest
         }
 
         // "auto": a local model if one is installed, else the Windows engine.
-        var settings = new AppSettings { VoiceMode = "off", SttEngine = engineChoice is "sherpa" or "windows" ? engineChoice : "tinyasr", SpeechLanguage = language is null or "auto" ? "en" : language, DetectLanguage = language == "auto" };
+        var settings = new AppSettings { VoiceMode = "off", SttEngine = engineChoice == "windows" ? "windows" : "tinyasr", SpeechLanguage = language is null or "auto" ? "en" : language, DetectLanguage = language == "auto" };
         var bench = new JsonArray();
         using var voice = new VoiceController(settings);
         var commands = new List<string>();

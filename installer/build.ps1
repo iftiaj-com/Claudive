@@ -15,11 +15,9 @@ if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
 Get-ChildItem (Join-Path $stage 'app') -Filter *.pdb | Remove-Item
 
 if (-not (Test-Path (Join-Path $root 'models\tinyasr\en-es-it-pt.tzf.gz'))) { throw "No TinyASR models in $root\models\tinyasr (see README, Voice)" }
-foreach ($model in Get-ChildItem (Join-Path $root 'models') -Directory) {
-    $dest = Join-Path $stage "models\$($model.Name)"
-    New-Item -ItemType Directory -Force $dest | Out-Null
-    Get-ChildItem $model.FullName -File | Copy-Item -Destination $dest   # leaves out test_wavs
-}
+$dest = Join-Path $stage 'models\tinyasr'
+New-Item -ItemType Directory -Force $dest | Out-Null
+Get-ChildItem (Join-Path $root 'models\tinyasr') -File | Copy-Item -Destination $dest
 
 $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1

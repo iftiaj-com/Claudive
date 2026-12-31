@@ -3,7 +3,7 @@
 ; so no administrator prompt is needed.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.3"
+  #define AppVersion "0.1.4"
 #endif
 
 [Setup]
@@ -37,6 +37,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Put a Claudive shortcut on the desktop"; GroupDescription: "Shortcuts:"
 Name: "startup"; Description: "Start Claudive when I sign in to Windows"; GroupDescription: "Start-up:"; Flags: unchecked
+
+[InstallDelete]
+; Moonshine was included up to 0.1.3. An update takes its files away.
+Type: filesandordirs; Name: "{app}\models\sherpa-onnx-moonshine-base-en-int8"
+Type: files; Name: "{app}\sherpa-onnx.dll"
+Type: files; Name: "{app}\sherpa-onnx-c-api.dll"
+Type: files; Name: "{app}\onnxruntime.dll"
+Type: files; Name: "{app}\onnxruntime_providers_shared.dll"
 
 [Files]
 Source: "stage\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

@@ -23,7 +23,8 @@ public class SpeechLanguageTests
 
     [Theory]
     [InlineData("{\"sttEngine\":\"auto\"}", "tinyasr", "en")]            // saved by an older version
-    [InlineData("{\"sttEngine\":\"sherpa\"}", "sherpa", "en")]           // a choice is kept
+    [InlineData("{\"sttEngine\":\"sherpa\"}", "tinyasr", "en")]          // Moonshine, no longer included
+    [InlineData("{\"sttEngine\":\"windows\"}", "windows", "en")]         // a choice is kept
     [InlineData("{\"speechLanguage\":\"YUE\"}", "tinyasr", "yue")]
     [InlineData("{\"speechLanguage\":\"klingon\"}", "tinyasr", "en")]
     public void SavedSpeechSettingsAreCleaned(string json, string engine, string language)

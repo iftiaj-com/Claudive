@@ -136,7 +136,7 @@ public sealed partial class SettingsWindow : Window
     }
 
     private static readonly (string Id, string Label)[] SpeechModels =
-        [("tinyasr", "TinyASR (13 languages)"), ("sherpa", "Moonshine (English only)"), ("windows", "Windows built-in (basic)")];
+        [("tinyasr", "TinyASR (13 languages)"), ("windows", "Windows built-in (basic)")];
 
     /// <summary>The model that turns speech into text, and the language it listens for.</summary>
     private void BuildLanguage(string speechEngine)
@@ -168,7 +168,7 @@ public sealed partial class SettingsWindow : Window
             card.Opacity = tiny ? 1 : 0.45;
             note.Text = tiny
                 ? "\u201CHey Claude\u201D, stop, continue, yes and no work in every language here. Other quick commands, such as \u201Copen the bar\u201D, are in English."
-                : "Choosing a language needs TinyASR. " + (model.SelectedIndex == 1 ? "Moonshine hears English only." : "The Windows engine uses the Windows speech language.");
+                : "Choosing a language needs TinyASR. The Windows engine uses the Windows speech language.";
         }
         model.SelectionChanged += (_, _) => Show();
         Show();
