@@ -5,8 +5,8 @@ using Microsoft.Win32;
 
 namespace Claudive.Core.Desktop;
 
-/// <summary>An app from the Start menu: its shown name and the id Windows starts it by.</summary>
-public sealed record InstalledApp(string Name, string AppId);
+/// <summary>An app from the Start menu: its shown name, the id Windows starts it by, and the program file its shortcut points to (empty for Store apps).</summary>
+public sealed record InstalledApp(string Name, string AppId, string Target = "");
 
 /// <summary>What a spoken app name was taken to mean.</summary>
 public sealed record AppMatch(string Name, string FileName, string Arguments, double Score, bool Exact);
@@ -50,6 +50,9 @@ public static class AppFinder
         }
     }
 
+    /// <summary>The list as last read, without waiting for a new read. Empty before the first one.</summary>
+    public static IReadOnlyList<InstalledApp> KnownApps { get { lock (Gate) return _apps ?? []; } }
+
     /// <summary>Reads the list in the background, so the first spoken "open" does not wait for it.</summary>
     public static void Preload() => _ = Task.Run(Apps);
 
@@ -72,7 +75,8 @@ public static class AppFinder
                     if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(id)) continue;
                     if (name.StartsWith("Uninstall", StringComparison.OrdinalIgnoreCase)) continue;
                     if (id.StartsWith("http", StringComparison.OrdinalIgnoreCase)) continue; // web links
-                    result.Add(new InstalledApp(name, id));
+                    string file = item.ExtendedProperty("System.Link.TargetParsingPath") as string ?? "";
+                    result.Add(new InstalledApp(name, id, file));
                 }
             }
             catch (Exception) { }

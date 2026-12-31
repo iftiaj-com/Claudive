@@ -392,6 +392,13 @@ $env:CLAUDIVE_REAL_CLI = "1"; dotnet test tests/Claudive.Tests --filter RealCli
   "zoom in", "minimize everything", "show the desktop". A name that matches no
   open window, and anything longer, goes to Claude.
 - With several windows of the same app open, the one in front is meant.
+- "Open Chrome" first looks for Chrome among the open windows, minimized ones
+  on the taskbar too. If it is there, that window comes to the front. If not,
+  the app is started. This holds for every app, for a request that starts
+  while you still speak, and for Claude's own open tool. "Open a new Notepad"
+  or "open another window" starts one more. A window counts only when it
+  belongs to that app, by its taskbar id or program file, not by its title
+  alone. "Close Chrome" finds the window the same way, minimized or not.
 - "Click Save", "press the Green button" or "tap Settings" presses the control
   of that name in the window in front, with no Claude step. It works in Do mode
   and only for one clear match. Claude takes over when there is no match, when

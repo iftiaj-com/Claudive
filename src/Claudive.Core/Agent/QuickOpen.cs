@@ -35,6 +35,12 @@ public static partial class QuickOpen
     [GeneratedRegex(@"^(?:please\s+|can you\s+|could you\s+|hey claude,?\s+)?(?:open|launch|start|run|load|fire up|pull up|bring up|get me|go to)\s+(?:up\s+)?(?:the\s+|a\s+new\s+|a\s+|my\s+)?(?<name>[a-z0-9][a-z0-9 .'\-]*?)(?:\s+app|\s+application|\s+program)?(?:\s+for me)?(?:\s+please)?[.!]?$", RegexOptions.IgnoreCase)]
     private static partial Regex Pattern();
 
+    [GeneratedRegex(@"\b(?:new|another|second)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex NewWords();
+
+    /// <summary>True when the user asks for one more window ("open a new Notepad"), not the one already open.</summary>
+    public static bool WantsNew(string request) => NewWords().IsMatch(request ?? "");
+
     /// <summary>The program to start and its display name, or null when the request is not a plain "open X".</summary>
     public static (string Target, string Label)? Match(string request)
     {

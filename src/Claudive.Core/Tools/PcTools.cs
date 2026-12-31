@@ -158,13 +158,14 @@ public sealed class PcTools(
             """), (a, ct) => WithFinish(a, ct, ActAsync)));
 
         server.Register(new McpTool("open",
-            "Start an app by name (\"notepad\", \"chrome\", \"whatsapp\"; misheard or partial names are matched to the closest installed app, and \"browser\" is the default browser), open a web address, a settings page (\"ms-settings:display\") or a file or folder path. Returns a screenshot. " +
+            "Open an app by name. If it is already running, also when minimized, its window is brought to the front instead of starting another one (set \"new\" when the user asks for a new or another window). Say the name as heard (\"notepad\", \"chrome\", \"whatsapp\"): misheard or partial names are matched to the closest installed app, and \"browser\" is the default browser. Also opens a web address, a settings page (\"ms-settings:display\") or a file or folder path. Returns a screenshot. " +
             "\"then\" takes type, key and wait steps (as in act) that run once the new window is in front, saving a separate act call: " +
             "for example open notepad with then [{\"do\":\"type\",\"text\":\"hello\"}]. Typing as the first step runs only if the place with the cursor is empty; editors that reopen earlier documents (Notepad) need a key step such as ctrl+n first.",
             Schema("""
             {"type":"object","required":["target"],"properties":{
               "target":{"type":"string"},
               "args":{"type":"string","description":"Optional arguments, for example a file to open with the app."},
+              "new":{"type":"boolean","description":"True only when the user asks for a new or another window of an app that may already be open."},
               "account":{"type":"string","description":"An email address. Opens Chrome as the profile signed in with it, and Google pages (Gmail) as that account. Use it for a task's Send from account."},
               "then":{"type":"array","maxItems":25,"description":"Optional type, key and wait steps to run in the new window.","items":{"type":"object","required":["do"],"properties":{
                 "do":{"type":"string","enum":["type","key","wait"]},"text":{"type":"string"},"keys":{"type":"string"},"ms":{"type":"integer"}
@@ -759,7 +760,7 @@ public sealed class PcTools(
         if (string.IsNullOrEmpty(done)) return await run(args, ct).ConfigureAwait(false);
         if (args.ContainsKey("steps")) args["look_after"] = false;
         var result = await run(args, ct).ConfigureAwait(false);
-        if (!result.IsError && HoldReason() == null && !ct.IsCancellationRequested && !StopToken().IsCancellationRequested)
+        if (!result.IsError && !result.Unfinished && HoldReason() == null && !ct.IsCancellationRequested && !StopToken().IsCancellationRequested)
             FinishOffered?.Invoke(done);
         return result;
     }
@@ -812,7 +813,17 @@ public sealed class PcTools(
                 : $"No Chrome profile is signed in as {account} as its main account, so Chrome opened in the last used profile with that account asked for. Check the account shown on screen; if it is not {account}, stop and ask the user to sign in to it in Chrome.";
         }
 
-        try
+        // An app that is already running is shown, not started again.
+        WindowInfo? running = null;
+        if (!(JsonUtil.Bool(args["new"]) ?? false))
+        {
+            running = ShowRunning(startFile, startArgs, out var blocked);
+            if (blocked != null) return ToolResult.Error(blocked);
+        }
+        bool reused = running != null;
+        // The name asked for passed the check above, but it may stand for a program that does not ("terminal" is wt).
+        if (!reused && SafetyGate.CheckOpenTarget(startFile, null) is { } refused) return ToolResult.Error(refused);
+        if (!reused) try
         {
             using var p = Process.Start(new ProcessStartInfo(startFile) { UseShellExecute = true, Arguments = startArgs });
         }
@@ -821,16 +832,17 @@ public sealed class PcTools(
             return ToolResult.Error($"Could not start \"{target}\": {ex.Message} Try the Start menu instead: press the win key, type the name, press enter.");
         }
 
-        Activity?.Invoke("open " + Trim(startLabel, 50));
-        log.Write("open: " + Trim(target, 120) + (startLabel != target ? " -> " + startLabel : ""));
+        string started = reused ? $"\"{target}\" was already open, so its window was brought to the front." : $"Started \"{target}\".";
+        Activity?.Invoke((reused ? "switch to " : "open ") + Trim(startLabel, 50));
+        log.Write((reused ? "open, already running: " : "open: ") + Trim(target, 120) + (startLabel != target ? " -> " + startLabel : ""));
         if (then is { Count: > 0 })
         {
             // Wait for a new window of another app to come to the front, then type into it.
-            var (fg, _) = await WaitForOpenedAsync(before, target, startLabel, 8000, sameWindowCounts: false).ConfigureAwait(false);
-            if (fg.Handle == 0 || fg.Handle == before.Handle || windows.IsOwnWindow(fg.Handle))
+            var fg = reused ? windows.Foreground() : (await WaitForOpenedAsync(before, target, startLabel, 8000, sameWindowCounts: false).ConfigureAwait(false)).Front;
+            if (running != null ? fg.Pid != running.Pid : fg.Handle == 0 || fg.Handle == before.Handle || windows.IsOwnWindow(fg.Handle))
             {
                 var o = Observe();
-                return ToolResult.Text($"Started \"{target}\", but no new window came to the front within 8 seconds, so the \"then\" steps were not run. Look and go on.\n\nScreen now:\n{o.Text}").AddJpeg(o.Jpeg);
+                return Left($"{started} But {(reused ? "another window is in front now" : "no new window came to the front within 8 seconds")}, so the \"then\" steps were not run. Look and go on.\n\nScreen now:\n{o.Text}").AddJpeg(o.Jpeg);
             }
             // Give the new window a moment to put the cursor in its text area.
             await ScreenCapture.WaitForSettleAsync((_lastFrame ?? FrameFor(null)).Bounds, 250, 1500, StopToken()).ConfigureAwait(false);
@@ -839,6 +851,15 @@ public sealed class PcTools(
             // Typing straight away is only safe into an empty place. Apps such as Notepad reopen earlier
             // documents, and the text would land in one of them.
             var steps = ActStep.ParseAll(then);
+            // A window that was open before holds the user's own work, and the cursor may be anywhere in it.
+            // Key presses go there only when they first open a new place to type.
+            if (reused && (SafetyGate.CheckOpenTarget(startFile, null) != null
+                || steps.FirstOrDefault(s => s.Kind != StepKind.Wait) is { Kind: StepKind.Key } first && !OpensNewPlace(first.Text, fg.Process)))
+            {
+                var o = Observe();
+                return Left($"{started} The \"then\" steps were not run, since this window was in use before and it is not known where the keys would land. " +
+                    "Look at the screen and go on with act, for example with a new document (ctrl+n) or tab (ctrl+t) first.\n\nScreen now:\n" + o.Text).AddJpeg(o.Jpeg);
+            }
             if (steps.FirstOrDefault(s => s.Kind != StepKind.Wait) is { Kind: StepKind.Type })
             {
                 int? held = uia.FocusedTextLength();
@@ -846,28 +867,68 @@ public sealed class PcTools(
                 {
                     var o = Observe();
                     string what = held == null ? "its text could not be read" : $"it already holds {held} characters (maybe a reopened document)";
-                    return ToolResult.Text($"Started \"{target}\" (\"{Trim(fg.Title, 60)}\"), but the \"then\" steps were not run: the place with the cursor is not known to be empty, since {what}. " +
+                    return Left($"{started} (\"{Trim(fg.Title, 60)}\") But the \"then\" steps were not run: the place with the cursor is not known to be empty, since {what}. " +
                         "Look at the screen and decide where the text should go, for example a new document (ctrl+n).\n\nScreen now:\n" + o.Text).AddJpeg(o.Jpeg);
                 }
             }
             var result = await ActAsync(new JsonObject { ["steps"] = then.DeepClone(), ["look_after"] = true }, ct).ConfigureAwait(false);
-            return result.PrependText($"Started \"{target}\" and it came to the front as \"{Trim(fg.Title, 60)}\" [{fg.Process}].\n");
+            return result.PrependText($"{started} In front: \"{Trim(fg.Title, 60)}\" [{fg.Process}].\n");
         }
 
-        var (front, how) = await WaitForOpenedAsync(before, target, startLabel, 4000, sameWindowCounts: true).ConfigureAwait(false);
+        var (front, how) = reused ? (windows.Foreground(), "") : await WaitForOpenedAsync(before, target, startLabel, 4000, sameWindowCounts: true).ConfigureAwait(false);
         var frame = FrameFor(null);
         await ScreenCapture.WaitForSettleAsync(frame.Bounds, front.Handle != 0 ? 250 : 700, 3000, StopToken()).ConfigureAwait(false);
         var obs = Observe();
-        return ToolResult.Text($"Started \"{target}\". {how}\n\nScreen now:\n{obs.Text}").AddJpeg(obs.Jpeg);
+        return ToolResult.Text($"{started} {how}\n\nScreen now:\n{obs.Text}").AddJpeg(obs.Jpeg);
+
+        static ToolResult Left(string text) { var r = ToolResult.Text(text); r.Unfinished = true; return r; }
+        // Ctrl+N makes a new document or window. The others go to a new tab or the address bar, but mean something else outside a browser.
+        static bool OpensNewPlace(string? keys, string process) => (keys ?? "").Trim().ToLowerInvariant().Split(' ')[0] switch
+        {
+            "ctrl+n" => true,
+            "ctrl+t" or "ctrl+l" or "alt+d" => process.ToLowerInvariant() is "chrome" or "msedge" or "firefox" or "brave" or "opera" or "vivaldi",
+            _ => false,
+        };
     }
 
     /// <summary>
-    /// Starts a well-known app for a plain "open X" request, without Claude. Returns null when it
-    /// started, or why it did not (then the request goes to Claude as usual).
+    /// Brings the window of an app that is already running to the front, also when it is minimized.
+    /// Returns null when the app has no window, or when Windows does not let it be brought back (an
+    /// admin window); then the app is started as usual. "blocked" is set when the user blocked the app.
     /// </summary>
-    public string? QuickOpen(string target, string label, string arguments = "")
+    private WindowInfo? ShowRunning(string file, string arguments, out string? blocked)
     {
+        blocked = null;
+        if (RunningApps.Find(windows.List(), file, arguments, AppFinder.KnownApps) is not { } w) return null;
+        if (gate.IsBlocked(w.Process)) { blocked = $"\"{w.Process}\" is on the blocked list."; return null; }
+        windows.Focus(w.Handle);
+        for (int i = 0; i < 10 && (Native.IsIconic(w.Handle) || Native.GetForegroundWindow() != w.Handle); i++) Thread.Sleep(30);
+        if (Native.IsIconic(w.Handle)) return null;
+        _typingTargetPid = w.Pid;
+        _focusMovedByKeys = false;
+        _lastQuickWindow = w.Handle; // what "it" means next
+        return w;
+    }
+
+    /// <summary>
+    /// Opens an app for a plain "open X" request, without Claude: the window it already has, or else a
+    /// new start. Returns null when that worked, or why it did not (then the request goes to Claude as usual).
+    /// </summary>
+    public string? QuickOpen(string target, string label, string arguments, bool newWindow, out bool wasOpen)
+    {
+        wasOpen = false;
         if (!CanAct(out var refusal)) return refusal.AllText();
+        if (!newWindow && !gate.IsBlocked(label))
+        {
+            if (ShowRunning(target, arguments, out var blocked) != null)
+            {
+                wasOpen = true;
+                Activity?.Invoke("switch to " + label);
+                log.Write("quick open, already running: " + target);
+                return null;
+            }
+            if (blocked != null) return blocked;
+        }
         if (SafetyGate.CheckOpenTarget(target, null) is { } why) return why;
         if (gate.IsBlocked(target) || gate.IsBlocked(label)) return $"\"{label}\" is on the blocked list.";
         try

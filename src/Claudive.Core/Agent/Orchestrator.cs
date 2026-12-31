@@ -75,6 +75,7 @@ public sealed class Orchestrator : IAsyncDisposable
     // An app opened while the user was still speaking: (target, label, when).
     private (string Target, string Label, DateTime At)? _earlyOpen;
     private Task? _earlyOpenTask;
+    private bool _earlyWasOpen; // the app was running already; read only after the task above has ended
     private DateTime _earlyLookAt;
     // The reply Claude handed over with its last action; the turn ends without another Claude call.
     private volatile string? _finishText;
@@ -275,12 +276,14 @@ public sealed class Orchestrator : IAsyncDisposable
         TimingTrace.Write($"opening {app.Label} while the user speaks");
         _earlyOpenTask = Task.Run(() =>
         {
-            string? problem = Tools.QuickOpen(app.Target, app.Label);
+            string? problem = Tools.QuickOpen(app.Target, app.Label, "", QuickOpen.WantsNew(soFar), out _earlyWasOpen);
             if (problem != null) { _earlyOpen = null; Log.Write("early open skipped: " + problem); }
             else Log.Write("early open: " + app.Label);
         });
         return true;
     }
+
+    private static string OpenedReply(string app, bool wasOpen) => wasOpen ? $"{app} was already open, so I switched to it." : $"Opened {app}.";
 
     /// <summary>The app opened early, if it was in the last 15 seconds; it is used once.</summary>
     private async Task<(string Target, string Label)?> TakeEarlyOpenAsync()
@@ -443,7 +446,7 @@ public sealed class Orchestrator : IAsyncDisposable
             var early = await TakeEarlyOpenAsync().ConfigureAwait(false);
             if (early is { } eo && QuickOpen.Match(text) is { } same && same.Target == eo.Target)
             {
-                Reply($"Opened {eo.Label}.");
+                Reply(OpenedReply(eo.Label, _earlyWasOpen));
                 return;
             }
             if (early is { } opened) text += $"\n[{opened.Label} was opened already while I was speaking. Do not open it again.]";
@@ -506,10 +509,10 @@ public sealed class Orchestrator : IAsyncDisposable
                         ? (found.FileName, found.Arguments, found.Name, found.Exact)
                         : ((string, string, string, bool)?)null) is { } app)
             {
-                string? problem = Tools.QuickOpen(app.Item1, app.Item3, app.Item2);
+                string? problem = Tools.QuickOpen(app.Item1, app.Item3, app.Item2, QuickOpen.WantsNew(text), out bool wasOpen);
                 if (problem == null)
                 {
-                    Reply($"Opened {app.Item3}.");
+                    Reply(OpenedReply(app.Item3, wasOpen));
                     return;
                 }
                 Log.Write("quick open passed to Claude: " + problem);

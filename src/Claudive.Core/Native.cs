@@ -93,6 +93,15 @@ internal static class Native
     [DllImport("user32.dll")] public static extern bool PostMessage(nint hWnd, uint msg, nint w, nint l);
     [DllImport("user32.dll")] public static extern nint WindowFromPoint(POINT p);
     [DllImport("user32.dll")] public static extern nint GetAncestor(nint hWnd, uint flags);
+    [DllImport("user32.dll")] public static extern nint GetWindow(nint hWnd, uint cmd);
+    public const uint GW_OWNER = 4;
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(nint hWnd, StringBuilder sb, int max);
+    [DllImport("kernel32.dll")] public static extern nint OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] public static extern bool CloseHandle(nint handle);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "QueryFullProcessImageNameW")]
+    public static extern bool QueryFullProcessImageName(nint process, uint flags, StringBuilder path, ref uint size);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern int GetApplicationUserModelId(nint process, ref uint length, StringBuilder id);
+    public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     public const uint GA_ROOT = 2;
     public const int SW_MAXIMIZE = 3, SW_MINIMIZE = 6, SW_RESTORE = 9, SW_SHOWNOACTIVATE = 4;
 
