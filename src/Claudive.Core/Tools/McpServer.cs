@@ -152,7 +152,7 @@ public sealed class McpServer : IAsyncDisposable
                     {
                         ["protocolVersion"] = (string?)msg["params"]?["protocolVersion"] ?? "2025-06-18",
                         ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
-                        ["serverInfo"] = new JsonObject { ["name"] = "claudive-pc", ["version"] = "0.1.2" },
+                        ["serverInfo"] = new JsonObject { ["name"] = "claudive-pc", ["version"] = "0.1.3" },
                     });
                 case "ping":
                     return RpcResult(id, new JsonObject());
