@@ -26,6 +26,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The TinyASR speech library. Built once by native\tinyasr\build.ps1. -->
+    <None Include="..\..\native\tinyasr\tinyasr.dll" Link="tinyasr.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\native\tinyasr\LICENSE" Link="tinyasr-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="Claudive.Tests" />
     <InternalsVisibleTo Include="Claudive" />
   </ItemGroup>

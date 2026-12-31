@@ -66,14 +66,26 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
     public static string Normalize(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return "";
-        text = Bracketed().Replace(text, " "); // [BLANK_AUDIO], (music), *sigh*
+        text = Bracketed().Replace(text, " ").Normalize(NormalizationForm.FormC); // [BLANK_AUDIO], (music), *sigh*
         var sb = new StringBuilder(text.Length);
         foreach (char c in text.ToLowerInvariant())
         {
-            if (char.IsLetterOrDigit(c) || c == '\'') sb.Append(c);
+            // Vowel signs (Hindi, Bengali, Tamil, Burmese) are marks, not letters, but belong to the word.
+            if (char.IsLetterOrDigit(c) || c == '\'' || IsMark(c)) sb.Append(c);
+            else if (c is '\u200c' or '\u200d') { } // invisible joiners inside a word
             else sb.Append(' ');
         }
         return string.Join(' ', sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    private static bool IsMark(char c) => char.GetUnicodeCategory(c) is
+        System.Globalization.UnicodeCategory.NonSpacingMark or System.Globalization.UnicodeCategory.SpacingCombiningMark;
+
+    /// <summary>How many words a normalized line has. Chinese and Burmese put no spaces between words, so there two letters count as one.</summary>
+    internal static int WordCount(string norm)
+    {
+        int unspaced = norm.Count(c => c is >= '\u3400' and <= '\u9fff' || c is >= '\u1000' and <= '\u109f' && char.IsLetter(c));
+        return Math.Max(norm.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length, (unspaced + 1) / 2);
     }
 
     /// <summary>
@@ -306,7 +318,7 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
         }
         // While a prompt waits, a short sentence that is not an answer is most likely a misheard
         // answer. It is not sent to Claude as a new instruction.
-        if (confirmPending && restNorm.Split(' ').Length <= 3) return VoiceAction.None;
+        if (confirmPending && WordCount(restNorm) <= 3) return VoiceAction.None;
         if (paused && ControlIntent.Classify(spoken, paused: true) == Control.Resume) return new(VoiceActionKind.Resume);
         // "Keep going" while Claude is already going changes nothing, so it is not sent as a new message.
         if (busy && !paused && ControlIntent.Classify(spoken, paused: true) == Control.Resume) return VoiceAction.None;
@@ -361,7 +373,7 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
                 {
                     if (SleepPhrases.Contains(said)) { CloseFollowUp(); return new(VoiceActionKind.Sleep); }
                     // One stray word is more likely room noise than a request.
-                    if (norm.Split(' ').Length < 2 && !busy) return VoiceAction.None;
+                    if (WordCount(norm) < 2 && !busy) return VoiceAction.None;
                     OpenFollowUp();
                     return new(VoiceActionKind.Command, heard.Trim());
                 }
@@ -371,7 +383,7 @@ public sealed partial class VoiceRouter(IEnumerable<string> wakePhrases, int fol
                 if (hadWake) return restNorm.Length == 0 ? new(VoiceActionKind.WakeOnly) : new(VoiceActionKind.Command, rest);
                 if (IsNoise(norm)) return VoiceAction.None;
                 // One stray word is more likely noise than a request.
-                if (norm.Split(' ').Length < 2 && !busy) return VoiceAction.None;
+                if (WordCount(norm) < 2 && !busy) return VoiceAction.None;
                 return new(VoiceActionKind.Command, heard.Trim());
 
             default:

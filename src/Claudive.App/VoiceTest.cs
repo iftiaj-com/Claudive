@@ -16,9 +16,10 @@ namespace Claudive.App;
 /// </summary>
 public static class VoiceTest
 {
-    /// <param name="engine">auto (default), sherpa or windows.</param>
+    /// <param name="engineChoice">tinyasr (default), sherpa or windows.</param>
     /// <param name="wavDir">Optional folder of 16 kHz mono WAV files to transcribe and time.</param>
-    public static int Run(string outDir, string? engineChoice = null, string? wavDir = null)
+    /// <param name="language">A language code, or "auto" to detect it. English when left out.</param>
+    public static int Run(string outDir, string? engineChoice = null, string? wavDir = null, string? language = null)
     {
         Directory.CreateDirectory(outDir);
         Environment.SetEnvironmentVariable("CLAUDIVE_DATA_DIR", Path.Combine(outDir, "data"));
@@ -32,7 +33,7 @@ public static class VoiceTest
         }
 
         // "auto": a local model if one is installed, else the Windows engine.
-        var settings = new AppSettings { VoiceMode = "off", SttEngine = engineChoice is "sherpa" or "windows" ? engineChoice : "auto" };
+        var settings = new AppSettings { VoiceMode = "off", SttEngine = engineChoice is "sherpa" or "windows" ? engineChoice : "tinyasr", SpeechLanguage = language is null or "auto" ? "en" : language, DetectLanguage = language == "auto" };
         var bench = new JsonArray();
         using var voice = new VoiceController(settings);
         var commands = new List<string>();
@@ -159,7 +160,7 @@ public static class VoiceTest
             // ---- a noisy room: steady sound louder than a quiet room's speech threshold.
             // Local models only: the Windows engine returned no text at all for speech in this noise
             // (tried on 2026-12-19), which is a limit of that engine and not of the sentence detector.
-            if (engine.StartsWith("local"))
+            if (!engine.StartsWith("Windows"))
             {
                 noisyRoom = true;
                 voice.StartForTest("continuous");
@@ -188,7 +189,7 @@ public static class VoiceTest
             }
 
             // ---- live text: words show up while the sentence is still being spoken
-            if (engine.StartsWith("local"))
+            if (!engine.StartsWith("Windows"))
             {
                 string sentence = "Open Chrome, go to my email, and find the latest message from the bank.";
                 var spoken = Say(sentence);
@@ -217,7 +218,7 @@ public static class VoiceTest
             }
 
             // ---- start while I speak: a pause mid-phrase gives the words so far, before the final text
-            if (engine.StartsWith("local"))
+            if (!engine.StartsWith("Windows"))
             {
                 voice.StartForTest("continuous");
                 voice.Settling += t => { lock (settles) settles.Add((clock.ElapsedMilliseconds, t)); };
@@ -242,7 +243,7 @@ public static class VoiceTest
             }
 
             // ---- wake mode with a pause after the wake phrase: the second pause still counts
-            if (engine.StartsWith("local"))
+            if (!engine.StartsWith("Windows"))
             {
                 voice.StartForTest("wake");
                 lock (settles) settles.Clear();

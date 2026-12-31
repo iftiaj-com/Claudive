@@ -121,22 +121,40 @@ Speech is turned into text on this PC. Claude never receives audio, and audio is
 never written to disk. Silence costs nothing: only finished sentences meant for
 Claude are sent.
 
-Two speech engines are supported:
+Three speech engines can be chosen in Settings > Language > Speech model:
 
-1. **Windows built-in.** Works with no download. Accuracy is modest. Short
-   commands, the wake phrase and "stop" work best.
-2. **A local sherpa-onnx model** (Moonshine, Whisper, Parakeet or SenseVoice).
-   The model folder is looked for in this order: *Speech model folder* in
-   Settings, `%LOCALAPPDATA%\Claudive\models\`, then a `models` folder
-   beside `Claudive.exe` or in one of the folders above it. Models are listed
-   at <https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models>. A model
-   is picked up at the next start. When the app folder is copied elsewhere, the
-   `models` folder has to go with it.
+1. **TinyASR** (the default, [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr),
+   Apache 2.0). It hears English, Bengali, Malay, Burmese, Hindi, Tamil,
+   Cantonese, Indonesian, Urdu, French, Italian, Portuguese and Russian. English
+   is set at first. *Detect language automatically* finds the language of each
+   sentence instead; it is off at first.
+2. **Moonshine**, or another local sherpa-onnx model (Whisper, Parakeet or
+   SenseVoice). The Moonshine model used here is English only. Models are listed
+   at <https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models>.
+3. **Windows built-in.** Needs no model. Accuracy is modest.
 
-   `sherpa-onnx-moonshine-base-en-int8` (English, about 275 MB unpacked) was
-   tested on a Ryzen 5 3550H without a GPU: clips of 1.4 to 6 s took 77 to
-   376 ms each, and all eight test clips were heard right. That is a small,
-   clean sample, not a measure of real microphone use.
+When the TinyASR models are missing, Moonshine is used, then Windows, and a note
+says so.
+
+Models are looked for in this order: *Speech model folder* in Settings,
+`%LOCALAPPDATA%\Claudive\models\`, then a `models` folder beside `Claudive.exe` or
+in one of the folders above it. When the app folder is copied elsewhere, the
+`models` folder has to go with it. TinyASR's files go in `models\tinyasr`, as they
+come from the `models` folder of its repository (about 303 MB for all 13 languages):
+`silero_vad.onnx.gz`, `tinylid.bin.gz` (language detection), and the packs
+`en-es-it-pt`, `en-ru-uk`, `bn`, `id-ms`, `my`, `hi-mr-ur`, `ta-te-kn-ml`, `yue` and
+`fr-de` (`.tzf.gz`). A pack that is left out takes its languages with it.
+
+`native\tinyasr\tinyasr.dll` is built from TinyASR's source by
+`native\tinyasr\build.ps1`. Rust is needed only to rebuild it.
+
+`sherpa-onnx-moonshine-base-en-int8` (English, about 275 MB unpacked) was
+tested on a Ryzen 5 3550H without a GPU: clips of 1.4 to 6 s took 77 to
+376 ms each, and all eight test clips were heard right. That is a small,
+clean sample, not a measure of real microphone use.
+
+"Hey Claude", stop, continue, yes and no are also understood in the other
+languages. The other quick commands below are in English.
 
 **Defaults.** Claudive starts as the small orb, with the microphone on in
 wake-word mode: it listens all the time but acts only after "Hey Claude".

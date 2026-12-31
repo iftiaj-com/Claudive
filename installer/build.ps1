@@ -1,5 +1,5 @@
 # Builds the Claudive installer: publishes a self-contained app (no .NET needed on the
-# target PC), stages the speech model, then compiles Claudive.iss with Inno Setup 6.
+# target PC), stages the speech models, then compiles Claudive.iss with Inno Setup 6.
 # Run from anywhere:  powershell -ExecutionPolicy Bypass -File installer\build.ps1
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
@@ -14,11 +14,12 @@ dotnet publish (Join-Path $root 'src\Claudive.App') -c Release -r win-x64 --self
 if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
 Get-ChildItem (Join-Path $stage 'app') -Filter *.pdb | Remove-Item
 
-$model = Get-ChildItem (Join-Path $root 'models') -Directory | Select-Object -First 1
-if (-not $model) { throw "No speech model in $root\models" }
-$dest = Join-Path $stage "models\$($model.Name)"
-New-Item -ItemType Directory -Force $dest | Out-Null
-Get-ChildItem $model.FullName -File | Copy-Item -Destination $dest   # leaves out test_wavs
+if (-not (Test-Path (Join-Path $root 'models\tinyasr\en-es-it-pt.tzf.gz'))) { throw "No TinyASR models in $root\models\tinyasr (see README, Voice)" }
+foreach ($model in Get-ChildItem (Join-Path $root 'models') -Directory) {
+    $dest = Join-Path $stage "models\$($model.Name)"
+    New-Item -ItemType Directory -Force $dest | Out-Null
+    Get-ChildItem $model.FullName -File | Copy-Item -Destination $dest   # leaves out test_wavs
+}
 
 $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1

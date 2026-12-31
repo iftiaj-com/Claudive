@@ -12,18 +12,40 @@ public interface ISpeechToText : IDisposable
     /// <summary>True when a pass is quick enough to re-read a phrase while it is still being spoken.</summary>
     bool SupportsLive { get; }
     string Transcribe(float[] samples);
+    /// <summary>A quick pass over a phrase still being spoken.</summary>
+    string TranscribeLive(float[] samples) => Transcribe(samples);
+    /// <summary>The language of the last phrase, as a <see cref="VoiceLanguages"/> code.</summary>
+    string Language => VoiceLanguages.Default;
 }
 
 public static class SpeechToTextFactory
 {
     /// <summary>
-    /// Picks the engine from settings. "auto" uses a downloaded sherpa-onnx model when one is
-    /// present and falls back to the recognizer built into Windows.
+    /// Picks the engine from settings. "auto" and "tinyasr" use TinyASR; without it, a sherpa-onnx
+    /// model (Moonshine) when one is present, then the recognizer built into Windows.
     /// </summary>
     public static ISpeechToText? Create(AppSettings settings, out string note)
     {
         string engine = settings.SttEngine;
-        if (engine is "auto" or "sherpa")
+        string problem = "";
+        if (engine is "auto" or "tinyasr")
+        {
+            var tiny = TinyAsrModels.Find(settings.SpeechModelDir) ?? TinyAsrModels.Find(AppPaths.ModelsDir) ?? TinyAsrModels.FindNearApp();
+            if (tiny == null) problem = "The TinyASR models were not found. ";
+            else
+            {
+                try
+                {
+                    var stt = new TinyAsrStt(tiny, settings.SpeechLanguage, settings.DetectLanguage);
+                    note = $"Speech engine: {stt.Name}";
+                    if (!settings.DetectLanguage && stt.Language != settings.SpeechLanguage)
+                        note += $". The model for {VoiceLanguages.Find(settings.SpeechLanguage)?.Name ?? settings.SpeechLanguage} was not found.";
+                    return stt;
+                }
+                catch (Exception ex) { problem = "TinyASR could not be loaded: " + ex.Message + ". "; }
+            }
+        }
+        if (engine is "auto" or "tinyasr" or "sherpa")
         {
             var model = SherpaModel.Find(settings.SpeechModelDir) ?? SherpaModel.Find(AppPaths.ModelsDir) ?? SherpaModel.FindNearApp();
             if (model != null)
@@ -31,7 +53,7 @@ public static class SpeechToTextFactory
                 try
                 {
                     var stt = new SherpaStt(model);
-                    note = $"Speech engine: {stt.Name}";
+                    note = $"{problem}Speech engine: {stt.Name}";
                     return stt;
                 }
                 catch (Exception ex)
@@ -49,9 +71,9 @@ public static class SpeechToTextFactory
         try
         {
             var stt = new WindowsStt(settings.WakePhrases);
-            note = engine == "auto"
+            note = problem + (engine is "auto" or "tinyasr"
                 ? "Speech engine: Windows built-in (basic). A local model in the models folder gives better results."
-                : "Speech engine: Windows built-in";
+                : "Speech engine: Windows built-in");
             return stt;
         }
         catch (Exception ex)
